@@ -1,0 +1,30 @@
+:root {
+  /* 换皮入口：只改这里即可 */
+  --color-bg: #f5f6f8;
+  --color-surface: #ffffff;
+  --color-surface-muted: #eef1f5;
+  --color-border: #d5dbe3;
+  --color-text: #1b2430;
+  --color-text-muted: #5b6776;
+
+  --color-accent: #2f5bea;
+  --color-accent-soft: #e6edff;
+  --color-danger: #c0392b;
+  --color-danger-soft: #fdecea;
+  --color-success: #1e7e4f;
+  --color-success-soft: #e6f4ec;
+  --color-warn: #a36100;
+  --color-warn-soft: #fff3dc;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  --font-sans: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Consolas", "SFMono-Regular", monospace;
+  --shadow-panel: 0 1px 2px rgba(16, 24, 40, 0.08);
+}

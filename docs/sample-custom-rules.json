@@ -1,0 +1,86 @@
+{
+  "presetId": "custom_shift_demo",
+  "name": "自定义值班规则示例",
+  "variables": [
+    {
+      "varId": "S1",
+      "domain": ["Ann", "Ben", "Cid"]
+    },
+    {
+      "varId": "S2",
+      "domain": ["Ann", "Ben", "Cid"]
+    },
+    {
+      "varId": "S3",
+      "domain": ["Ann", "Ben", "Cid"]
+    },
+    {
+      "varId": "S4",
+      "domain": ["Ann", "Ben", "Cid"]
+    }
+  ],
+  "absurdityFormula": "10 * (maxLoad - minLoad) + 5 * maxConsecutive",
+  "absurdityThreshold": 25,
+  "initialRules": [
+    {
+      "ruleId": "C1",
+      "description": "S1 必须由 Ann 或 Ben 值班",
+      "scope": ["S1"],
+      "operator": "in",
+      "params": {
+        "values": ["Ann", "Ben"]
+      },
+      "isHardAxiom": false
+    },
+    {
+      "ruleId": "C2",
+      "description": "S4 不能由 Cid 值班",
+      "scope": ["S4"],
+      "operator": "neq",
+      "params": {
+        "value": "Cid"
+      },
+      "isHardAxiom": false
+    }
+  ],
+  "patchSequenceForQED": [
+    {
+      "ruleId": "P1",
+      "description": "补丁1: 每人最多值班 2 次",
+      "scope": ["S1", "S2", "S3", "S4"],
+      "operator": "max_load_lte",
+      "params": {
+        "limit": 2
+      },
+      "isHardAxiom": false
+    },
+    {
+      "ruleId": "P2",
+      "description": "补丁2: 每人至少值班 1 次",
+      "scope": ["S1", "S2", "S3", "S4"],
+      "operator": "min_load_gte",
+      "params": {
+        "limit": 1
+      },
+      "isHardAxiom": false
+    },
+    {
+      "ruleId": "P3",
+      "description": "补丁3: 禁止连续两班由同一人值班",
+      "scope": ["S1", "S2", "S3", "S4"],
+      "operator": "no_consecutive",
+      "params": {},
+      "isHardAxiom": false
+    }
+  ],
+  "overConstraintForUNSAT": {
+    "ruleId": "O1",
+    "description": "过度约束: S1 必须由 Cid 值班（与 C1 冲突）",
+    "scope": ["S1"],
+    "operator": "eq",
+    "params": {
+      "value": "Cid"
+    },
+    "isHardAxiom": false
+  }
+}
