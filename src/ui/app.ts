@@ -212,7 +212,7 @@ class TribunalApp {
         .map(rule => ({ id: rule.ruleId, label: this.caption(rule) })),
       stamp, resolved, custom,
     });
-    if (this.xray.isOpen) this.xray.render(this.diagnostics());
+    if (this.xray.isOpen) this.renderBlueprint();
     if (conflict) this.board.triggerShake(0.11, 0.32);
     else this.timer = window.setTimeout(() => {
       this.timer = null;
@@ -269,13 +269,22 @@ class TribunalApp {
 
   private diagnostics() { return buildXRayData(this.preset, this.rules, this.result); }
 
+  private renderBlueprint() {
+    const data = this.diagnostics();
+    if (this.presetKey === 'stress20' && !data.objective.points.length) {
+      const base = getBuiltinPreset('preset_1');
+      const baseline = buildXRayData(base, base.initialRules, evaluatePreset(base, base.initialRules));
+      this.xray.render(data, baseline.objective);
+    } else this.xray.render(data);
+  }
+
   private toggle() {
     this.theme.toggle();
     this.hud.setTheme(this.theme.isBlueprint);
     this.syncCards(false);
     if (this.theme.isBlueprint) {
       this.xray.open();
-      this.xray.render(this.diagnostics());
+      this.renderBlueprint();
     } else this.xray.close();
     this.sound.scanWhoosh();
   }

@@ -54,6 +54,7 @@ export class LogicThemeController {
       return;
     }
     if (Math.abs(this.blend - target) < 0.001) {
+      this.transitioning = false;
       this.blend = target;
       this.emit();
       return;

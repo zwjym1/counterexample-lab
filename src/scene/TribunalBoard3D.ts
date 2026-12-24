@@ -591,6 +591,7 @@ export class TribunalBoard3D {
     pos: [number, number, number];
     target: [number, number, number];
     elapsed: number;
+    endTime: number;
     scale: number;
   }> {
     if (!this.rig) return [];
@@ -600,12 +601,14 @@ export class TribunalBoard3D {
       pos: [chip.pos.x, chip.pos.y, chip.pos.z],
       target: [chip.target.x, chip.target.y, chip.target.z],
       elapsed: chip.elapsed,
+      endTime: chip.delay + chip.duration,
       scale: chip.currentScale,
     }));
   }
 
-  getRigDebug(): { rigKind: string | null; pawns: number; chips: number; elapsed: number } {
+  getRigDebug() {
     return {
+      wireframe: this.rimMat.wireframe, blend: this.theme.currentBlend,
       rigKind: this.rig?.kind ?? null,
       pawns: this.rig?.pawns.length ?? 0,
       chips: this.rig?.chips.length ?? 0,
@@ -631,6 +634,7 @@ export class TribunalBoard3D {
     this.currentPreset = preset;
     this.currentKind = kind;
     this.rig = this.buildRig(preset, kind, layout, signature);
+    this.setWireframe(this.theme.isBlueprint);
     this.applyTheme(this.themeFrame);
   }
 
@@ -1622,6 +1626,7 @@ export class TribunalBoard3D {
 
     if (this.theme.isBlueprint !== this.lastBlueprintFlag) {
       this.lastBlueprintFlag = this.theme.isBlueprint;
+      this.setWireframe(this.lastBlueprintFlag);
       this.repaintRigForTheme();
     }
     void dt;
@@ -1638,6 +1643,17 @@ export class TribunalBoard3D {
     // 冲突红光脉冲
     const targetIntensity = this.conflictActive ? 1.2 + Math.sin(this.elapsed * 6.5) * 0.55 : 0;
     this.conflictLight.intensity += (Math.max(0, targetIntensity) - this.conflictLight.intensity) * Math.min(1, dt * 6);
+  }
+
+  private setWireframe(enabled: boolean) {
+    this.rimMat.wireframe = enabled;
+    this.rig?.group.traverse(node => {
+      if (!(node instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(node.material) ? node.material : [node.material];
+      for (const mat of materials) {
+        if (mat instanceof THREE.MeshStandardMaterial && !mat.map) mat.wireframe = enabled;
+      }
+    });
   }
 
   private repaintRigForTheme(): void {
