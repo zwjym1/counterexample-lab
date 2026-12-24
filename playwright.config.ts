@@ -13,11 +13,19 @@ export default defineConfig({
     trace: "off",
     screenshot: "off",
     video: "off",
+    launchOptions: {
+      args: [
+        "--use-gl=angle",
+        "--use-angle=swiftshader",
+        "--enable-unsafe-swiftshader",
+        "--ignore-gpu-blocklist",
+      ],
+    },
   },
   projects: [
     {
-      name: "viewport-1920x1080",
-      use: { browserName: "chromium", viewport: { width: 1920, height: 1080 } },
+      name: "viewport-1280x720",
+      use: { browserName: "chromium", viewport: { width: 1280, height: 720 } },
     },
     {
       name: "viewport-1440x900",
@@ -25,7 +33,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run dev -- --host 127.0.0.1 --port 4183 --strictPort",
+    command: "npm run dev -- --host 127.0.0.1 --port 4183 --strictPort --bypass-lock",
     url: "http://127.0.0.1:4183",
     reuseExistingServer: true,
     timeout: 60_000,

@@ -1,348 +1,175 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from '@playwright/test';
+import type { CounterexampleEvalResult } from '../../src/types/counterexample';
 
-const PRESET_NAMES = {
-  preset_1: "社团/实验室排班规则",
-  preset_2: "奖学金评优规则",
-  preset_3: "毕业学分与选课规则",
-} as const;
-
-type PresetId = keyof typeof PRESET_NAMES;
-
-const RULES_PANEL = '.panel[aria-label="预设与规则集"]';
-const RESULT_PANEL = '.panel[aria-label="判定结果"]';
-const MUS_PANEL = '.panel[aria-label="MUS 与自然语言规则"]';
-
-async function openApp(page: Page): Promise<void> {
-  await page.goto("/");
-  await expect(page.locator("h1")).toHaveText("反例实验室 · Counterexample Lab");
-  await expect(page.locator(`${RULES_PANEL} .preset-list button`)).toHaveCount(3);
-}
-
-async function switchPreset(page: Page, presetId: PresetId): Promise<void> {
-  await page.locator(`${RULES_PANEL} [data-preset-id="${presetId}"]`).click();
-  await expect(page.locator(`${RULES_PANEL} [data-preset-id="${presetId}"]`)).toHaveClass(/is-active/);
-  await expect(page.locator(".topbar")).toContainText(PRESET_NAMES[presetId]);
-  await expect(page.locator(".topbar")).toContainText(presetId);
-}
-
-async function clickAction(page: Page, action: string): Promise<void> {
-  await page.locator(`[data-action="${action}"]`).click();
-}
-
-async function runJudge(page: Page): Promise<void> {
-  await clickAction(page, "run");
-  await expect(page.locator(`${RESULT_PANEL} .verdict`)).toBeVisible();
-}
-
-async function expectVerdict(page: Page, verdict: string): Promise<void> {
-  await expect(page.locator(`${RESULT_PANEL} .verdict-title`)).toHaveText(verdict);
-}
-
-async function applyAllPatches(page: Page, count: number): Promise<void> {
-  for (let index = 0; index < count; index += 1) {
-    await clickAction(page, "add-patch");
-  }
-  await expect(page.locator('[data-action="add-patch"]')).toBeDisabled();
-  await expect(page.locator('[data-action="add-patch"]')).toContainText("补丁已全部叠加");
-}
-
-async function expectRuleIds(page: Page, expected: string[]): Promise<void> {
-  await expect(page.locator(`${RULES_PANEL} .rule-list .rule-id`)).toHaveText(expected);
-}
-
-async function expectMusHighlight(page: Page, expected: string[]): Promise<void> {
-  await expect(page.locator(`${RULES_PANEL} .rule-item.is-mus .rule-id`)).toHaveText(expected);
-  const highlighted = page.locator(`${RULES_PANEL} .rule-item.is-mus`);
-  await expect(highlighted).toHaveCount(expected.length);
-  for (let index = 0; index < expected.length; index += 1) {
-    await expect(highlighted.nth(index).locator('.tag--danger:text-is("MUS")')).toHaveText("MUS");
+declare global {
+  interface Window {
+    __counterexampleLab: {
+      getState(): { result: CounterexampleEvalResult; presetKey: string; camera: number[]; rules: {ruleId: string; operator: string}[] };
+      getRendererStats(): { geometries: number; textures: number; programs: number };
+      getChipDebug(): { visible: boolean; pos: number[]; target: number[] }[];
+      isRuleCardsSettled(): boolean;
+      getDeleteScreenPoint(id: string): { x: number; y: number };
+    };
   }
 }
 
-test.describe("Counterexample Lab 无头验收", () => {
-  test("三套预设切换：名称、规则集与判定状态正确重置", async ({ page }) => {
-    await openApp(page);
-
-    // 预设 1 默认激活
-    await expect(page.locator(`${RULES_PANEL} [data-preset-id="preset_1"]`)).toHaveClass(/is-active/);
-    await expect(page.locator(".topbar")).toContainText(PRESET_NAMES.preset_1);
-    await expectRuleIds(page, ["R1", "R2", "R3"]);
-    await expect(page.locator(`${RULES_PANEL} h2`).nth(1)).toHaveText("当前规则集（3 条）");
-
-    // 先跑出判定，切换预设后判定应被清空
-    await runJudge(page);
-    await expectVerdict(page, "COUNTEREXAMPLE_FOUND");
-
-    await switchPreset(page, "preset_2");
-    await expectRuleIds(page, ["R1", "R2"]);
-    await expect(page.locator(`${RULES_PANEL} h2`).nth(1)).toHaveText("当前规则集（2 条）");
-    await expect(page.locator(`${RULES_PANEL} [data-action="add-patch"]`)).toContainText("叠加补丁 R3");
-    await expect(page.locator(`${RESULT_PANEL} .verdict`)).toHaveCount(0);
-    await expect(page.locator(RESULT_PANEL)).toContainText("尚未运行");
-
-    await switchPreset(page, "preset_3");
-    await expectRuleIds(page, ["R1", "R2"]);
-    await expect(page.locator(`${RULES_PANEL} [data-action="add-patch"]`)).toContainText("叠加补丁 R3");
-
-    await switchPreset(page, "preset_1");
-    await expectRuleIds(page, ["R1", "R2", "R3"]);
-    await expect(page.locator(`${RESULT_PANEL} .verdict`)).toHaveCount(0);
+let errors: string[];
+const state = (page: Page) => page.evaluate(() => window.__counterexampleLab.getState());
+const patch = (page: Page, id: string) => page.locator(`[data-patch-id="${id}"]`).click();
+async function landed(page: Page) {
+  await page.waitForFunction(() => {
+    const api = window.__counterexampleLab;
+    const chips = api.getChipDebug().filter(c => c.visible);
+    return api.isRuleCardsSettled() && chips.length && chips.every(c => c.pos.every((n,i) => Math.abs(n-c.target[i]) < .001));
   });
+}
+async function tear(page: Page, id: string) {
+  await page.waitForFunction(() => window.__counterexampleLab.isRuleCardsSettled());
+  const point = await page.evaluate(id => window.__counterexampleLab.getDeleteScreenPoint(id), id);
+  const before = await state(page);
+  expect(point).toBeTruthy();
+  await page.mouse.click(point.x, point.y);
+  await expect(page.locator('#stamp')).toBeVisible();
+  await landed(page);
+  const after = await state(page);
+  expect(after.camera).toEqual(before.camera);
+  expect(after.rules.map(r => r.ruleId)).toEqual(before.rules.map(r => r.ruleId).filter(r => r !== id));
+  expect(after.result.verdict).toBe('QED_VERIFIED');
+  expect(after.result.legalSolution).toBeTruthy();
+}
 
-  test("预设 1 三阶段：荒谬度 70 → QED → UNSAT 且 MUS 为 R3, R5, R7", async ({ page }) => {
-    await openApp(page);
+test.beforeEach(async ({ page }) => {
+  errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto('/');
+  await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
+});
+test.afterEach(() => expect(errors).toEqual([]));
 
-    // 阶段①：初始规则攻破反例，荒谬度 70
-    await runJudge(page);
-    await expectVerdict(page, "COUNTEREXAMPLE_FOUND");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--counterexample .score`)).toHaveText("70");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--counterexample`)).toContainText(
-      "荒谬度分数 / 阈值 20",
-    );
-    await expect(page.locator(`${RESULT_PANEL} .kv`)).toContainText("R1, R2, R3");
-    await expect(page.locator(`${RESULT_PANEL} .assignment tbody tr`)).toHaveCount(5);
+test('开局自动落位，指数和棋子诉求来自真实分配', async ({ page }) => {
+  await landed(page);
+  await expect(page.locator('.pawn-bubble')).toContainText('连值 5');
+  await expect(page.locator('.pawn-bubble')).toBeVisible();
+  expect(Object.values((await state(page)).result.counterexample!)).toEqual(Array(5).fill('Bob'));
+  const chips = await page.evaluate(() => window.__counterexampleLab.getChipDebug().filter(c => c.visible));
+  expect(new Set(chips.map(c => c.pos[0])).size).toBe(5);
+  expect(await page.locator('body').innerText()).not.toMatch(/QED|MUS|AST|CSP|荒谬度/);
+});
 
-    // 阶段②：叠加 R4-R6 补丁后 QED_VERIFIED
-    await clickAction(page, "add-patch");
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4"]);
-    await clickAction(page, "add-patch");
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4", "R5"]);
-    await clickAction(page, "add-patch");
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4", "R5", "R6"]);
-    await expect(page.locator('[data-action="add-patch"]')).toBeDisabled();
-
-    await runJudge(page);
-    await expectVerdict(page, "QED_VERIFIED");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--qed`)).toContainText("10（< 20）");
-    await expect(page.locator(`${RESULT_PANEL} .kv`)).toContainText("R1, R2, R3, R4, R5, R6");
-    await expect(page.locator(`${RESULT_PANEL} .assignment tbody tr`)).toHaveCount(5);
-
-    // 阶段③：叠加过度约束 R7 后 UNSAT_CONFLICT，MUS = [R3, R5, R7]
-    await clickAction(page, "toggle-over");
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4", "R5", "R6", "R7"]);
-    await expect(
-      page.locator(`${RULES_PANEL} .rule-item:has(.rule-id:text-is("R7")) .tag`),
-    ).toHaveText("过度约束");
-
-    await runJudge(page);
-    await expectVerdict(page, "UNSAT_CONFLICT");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--unsat .chip`)).toHaveText([
-      "R3",
-      "R5",
-      "R7",
-    ]);
-
-    // MUS 高亮：左侧规则列表高亮 3 条并打 MUS 标签
-    await expectMusHighlight(page, ["R3", "R5", "R7"]);
-
-    // 逐条删除验证：删除任一条均恢复可满足，并展示对应判定
-    const musItems = page.locator(`${MUS_PANEL} .mus-item`);
-    await expect(musItems).toHaveCount(3);
-    await expect(musItems.nth(0)).toContainText("删除 R3 → 可满足：是，判定 QED_VERIFIED");
-    await expect(musItems.nth(1)).toContainText(
-      "删除 R5 → 可满足：是，判定 COUNTEREXAMPLE_FOUND",
-    );
-    await expect(musItems.nth(2)).toContainText("删除 R7 → 可满足：是，判定 QED_VERIFIED");
-    await expect(page.locator(MUS_PANEL)).toContainText("MUS 规则 ID：R3, R5, R7");
-
-    // 移除过度约束后恢复 QED，高亮消失
-    await clickAction(page, "toggle-over");
-    await runJudge(page);
-    await expectVerdict(page, "QED_VERIFIED");
-    await expect(page.locator(`${RULES_PANEL} .rule-item.is-mus`)).toHaveCount(0);
-    await expect(page.locator(`${MUS_PANEL} .mus-item`)).toHaveCount(0);
+for (const [index, title, score, core, remove] of [
+  [0, '社团排班惨案', 10, ['R3','R5','R7'], 'R3'],
+  [1, '奖学金钻空子', 15, ['R2','R6'], 'R6'],
+  [2, '毕业学分死循环', 22, ['R2','R3','R5','R6'], 'R6'],
+] as const) {
+  test(`${title}：拍牌、冲突、鼠标撕牌、继续下一案`, async ({ page }) => {
+    if (index) await page.click(index === 1 ? '#next' : '#prev');
+    await expect(page.locator('#preset-label')).toContainText(title);
+    const initial = (await state(page)).result.absurdityScore!;
+    expect(initial).toBe(index ? 110 : 70);
+    await expect(page.locator('#pressure-value')).toHaveText(`${Math.min(100, initial)} / 100`);
+    await landed(page);
+    for (const id of index ? ['R3','R4','R5'] : ['R4','R5','R6']) {
+      await patch(page, id);
+      expect((await state(page)).result.absurdityScore!).toBeLessThan(initial);
+    }
+    await expect(page.locator('#pressure-value')).toHaveText(`${score} / 100`);
+    await expect(page.locator('#verdict-banner')).toContainText('漏洞已堵住');
+    await page.click('[data-over]');
+    expect((await state(page)).result.musRuleIds).toEqual(core);
+    await expect(page.locator('#verdict-banner')).toContainText(`${core.length} 条规矩打起来了`);
+    await tear(page, remove);
+    await page.click('#stamp');
+    expect((await state(page)).presetKey).toBe(`preset_${(index+1)%3+1}`);
+    await page.click('#prev');
+    await expect(page.locator('#closed')).toBeVisible();
   });
+}
 
-  test("预设 2 三阶段：荒谬度 110 → QED → UNSAT 且 MUS 为 R2, R6", async ({ page }) => {
-    await openApp(page);
-    await switchPreset(page, "preset_2");
+test('重新开庭与底部撕牌：解开死局不等于结案', async ({ page }) => {
+  const markers = page.locator('.case-progress i');
+  await expect(markers.nth(0)).toHaveAttribute('aria-current', 'step');
+  await patch(page, 'R4');
+  await page.click('#retry');
+  await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
+  expect((await state(page)).rules).toHaveLength(3);
+  await page.click('#next');
+  await expect(markers.nth(1)).toHaveAttribute('aria-current', 'step');
+  await page.click('[data-over]');
+  await expect(page.locator('[data-tear-id]')).toHaveCount(2);
+  const remove = page.locator('[data-tear-id=R6]');
+  await expect(remove).toContainText('志愿服务');
+  await page.waitForFunction(() => window.__counterexampleLab.isRuleCardsSettled());
+  const before = await state(page);
+  await remove.click();
+  await landed(page);
+  const after = await state(page);
+  expect(after.camera).toEqual(before.camera);
+  expect(after.result.verdict).toBe('COUNTEREXAMPLE_FOUND');
+  await expect(page.locator('.verdict-headline')).toContainText('还有漏洞');
+  await expect(page.locator('#stamp')).toBeHidden();
+  await expect(page.locator('.case-progress .is-closed')).toHaveCount(0);
+  for (const id of ['R3','R4','R5']) await patch(page, id);
+  await page.click('[data-over]');
+  await remove.click();
+  expect((await state(page)).result.verdict).toBe('QED_VERIFIED');
+  await expect(page.locator('#stamp')).toBeVisible();
+  await expect(markers.nth(1)).toHaveClass(/is-closed/);
+  await page.click('#retry');
+  await expect(page.locator('#closed')).toHaveText('曾结案');
+  await expect(page.locator('#stamp')).toBeHidden();
+});
 
-    await runJudge(page);
-    await expectVerdict(page, "COUNTEREXAMPLE_FOUND");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--counterexample .score`)).toHaveText("110");
-    const assignment = page.locator(`${RESULT_PANEL} .assignment`);
-    await expect(assignment).toContainText("gpa_x10");
-    await expect(assignment).toContainText("25");
-    await expect(assignment).toContainText("papers");
-    await expect(assignment).toContainText("vol_hrs");
-    await expect(assignment).toContainText("300");
-    await expect(assignment).toContainText("penalty");
-    await expect(page.locator(`${RESULT_PANEL} .assignment tbody tr`)).toHaveCount(4);
+test('手写牌回车提交，非法句子保留原规矩', async ({ page }) => {
+  await page.click('#write');
+  await page.fill('#nl-input','每人最多值班 2 次；禁止连续值班');
+  await page.press('#nl-input','Enter');
+  const before = await state(page);
+  expect(before.rules.slice(3).map(r => r.operator)).toEqual(['max_load_lte','no_consecutive']);
+  await page.click('#write');
+  await page.fill('#nl-input','今天天气不错');
+  await page.press('#nl-input','Enter');
+  await expect(page.locator('#compile-feedback')).toContainText('未能编译');
+  expect((await state(page)).rules).toEqual(before.rules);
+});
 
-    await applyAllPatches(page, 3);
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4", "R5"]);
-    await runJudge(page);
-    await expectVerdict(page, "QED_VERIFIED");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--qed`)).toContainText("15（< 25）");
+test('透视：开局 381 点、15 算子、20 条规则和删除树', async ({ page }) => {
+  await page.keyboard.press('t');
+  await expect(page.locator('.xray-op')).toHaveCount(15);
+  await expect(page.locator('.xray-rule')).toHaveCount(3);
+  await page.click('[data-xray-tab=objective]');
+  await expect(page.locator('.xray-chart circle')).toHaveCount(381);
+  await expect(page.locator('.xray-chart')).toBeVisible();
+  await page.click('#stress');
+  await page.click('[data-xray-tab=ast]');
+  await expect(page.locator('.xray-rule .xray-tree')).toHaveCount(20);
+  await page.click('[data-xray-tab=mus]');
+  await expect(page.locator('.xray-mus-step')).toHaveCount(20);
+  await expect(page.locator('.xray-kernel-flag')).toContainText('与内核 extractMUS 一致');
+  await page.click('#xray-toggle');
+  await tear(page, 'R7');
+  expect((await state(page)).rules).toHaveLength(19);
+});
 
-    await clickAction(page, "toggle-over");
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4", "R5", "R6"]);
-    await runJudge(page);
-    await expectVerdict(page, "UNSAT_CONFLICT");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--unsat .chip`)).toHaveText(["R2", "R6"]);
-    await expectMusHighlight(page, ["R2", "R6"]);
+test('四轮三案切换，各场景几何体、贴图和程序计数恒定', async ({ page }) => {
+  const baseline = new Map();
+  for (let round = 0; round < 4; round++) {
+    for (const key of ['preset_2','preset_3','preset_1']) {
+      await page.click('#next');
+      await landed(page);
+      expect((await state(page)).presetKey).toBe(key);
+      const stats = await page.evaluate(() => window.__counterexampleLab.getRendererStats());
+      if (!round) baseline.set(key, stats);
+      expect(stats).toEqual(baseline.get(key));
+    }
+  }
+});
 
-    const musItems = page.locator(`${MUS_PANEL} .mus-item`);
-    await expect(musItems).toHaveCount(2);
-    await expect(musItems.nth(0)).toContainText("删除 R2 → 可满足：是，判定 QED_VERIFIED");
-    await expect(musItems.nth(1)).toContainText("删除 R6 → 可满足：是，判定 QED_VERIFIED");
-    await expect(page.locator(MUS_PANEL)).toContainText("MUS 规则 ID：R2, R6");
-  });
-
-  test("预设 3 三阶段：荒谬度 110 → QED → UNSAT 且 MUS 为 R2, R3, R5, R6", async ({ page }) => {
-    await openApp(page);
-    await switchPreset(page, "preset_3");
-
-    await runJudge(page);
-    await expectVerdict(page, "COUNTEREXAMPLE_FOUND");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--counterexample .score`)).toHaveText("110");
-
-    await applyAllPatches(page, 3);
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4", "R5"]);
-    await runJudge(page);
-    await expectVerdict(page, "QED_VERIFIED");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--qed`)).toContainText("22（< 30）");
-
-    await clickAction(page, "toggle-over");
-    await expectRuleIds(page, ["R1", "R2", "R3", "R4", "R5", "R6"]);
-    await runJudge(page);
-    await expectVerdict(page, "UNSAT_CONFLICT");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--unsat .chip`)).toHaveText([
-      "R2",
-      "R3",
-      "R5",
-      "R6",
-    ]);
-    await expectMusHighlight(page, ["R2", "R3", "R5", "R6"]);
-
-    const musItems = page.locator(`${MUS_PANEL} .mus-item`);
-    await expect(musItems).toHaveCount(4);
-    await expect(musItems.nth(0)).toContainText("删除 R2 → 可满足：是，判定 QED_VERIFIED");
-    await expect(musItems.nth(1)).toContainText(
-      "删除 R3 → 可满足：是，判定 COUNTEREXAMPLE_FOUND",
-    );
-    await expect(musItems.nth(2)).toContainText(
-      "删除 R5 → 可满足：是，判定 COUNTEREXAMPLE_FOUND",
-    );
-    await expect(musItems.nth(3)).toContainText("删除 R6 → 可满足：是，判定 QED_VERIFIED");
-    await expect(page.locator(MUS_PANEL)).toContainText("MUS 规则 ID：R2, R3, R5, R6");
-  });
-
-  test("自然语言规则：零 Key 正则降级并生成规则", async ({ page }) => {
-    await openApp(page);
-
-    // 预设 1：排班类自然语言 → max_load_lte / no_consecutive
-    await page
-      .locator("#nl-input")
-      .fill("每人最多值班 2 次；禁止连续值班");
-    await clickAction(page, "compile-nl");
-
-    const output = page.locator(`${MUS_PANEL} .nl-output`);
-    await expect(output).toBeVisible();
-    await expect(output).toContainText("local-regex-fallback");
-    await expect(output).toContainText("fallbackUsed=true");
-    await expect(output.locator(".rule-item")).toHaveCount(2);
-    await expect(output.locator(".rule-item .rule-id")).toHaveText(["N1", "N2"]);
-    await expect(output.locator(".rule-item").nth(0)).toContainText("max_load_lte");
-    await expect(output.locator(".rule-item").nth(1)).toContainText("no_consecutive");
-    await expectRuleIds(page, ["R1", "R2", "R3", "N1", "N2"]);
-    await expect(page.locator(`${RULES_PANEL} .rule-item .tag--warn`)).toHaveCount(2);
-    await expect(page.locator(`${RULES_PANEL} .rule-item .tag--warn`).first()).toHaveText("自然语言");
-
-    // 清空自然语言规则
-    await clickAction(page, "clear-custom");
-    await expectRuleIds(page, ["R1", "R2", "R3"]);
-    await expect(page.locator(`${MUS_PANEL} .nl-output`)).toHaveCount(0);
-
-    // 预设 2：数值阈值 / 零处分 / 论文数量
-    await switchPreset(page, "preset_2");
-    await page.locator("#nl-input").fill("GPA 至少 3.5；零处分；论文至少 1 篇");
-    await clickAction(page, "compile-nl");
-
-    const output2 = page.locator(`${MUS_PANEL} .nl-output`);
-    await expect(output2).toContainText("local-regex-fallback");
-    await expect(output2).toContainText("fallbackUsed=true");
-    await expect(output2.locator(".rule-item")).toHaveCount(3);
-    await expect(output2.locator(".rule-item .rule-id")).toHaveText(["N1", "N2", "N3"]);
-    await expect(output2.locator(".rule-item .tag")).toHaveText(["gte", "eq", "gte"]);
-    await expectRuleIds(page, ["R1", "R2", "N1", "N2", "N3"]);
-    await expect(page.locator(`${RULES_PANEL} .rule-item .tag--warn`)).toHaveCount(3);
-
-    // 生成规则参与判定（可正常运行并给出结论）
-    await runJudge(page);
-    await expect(page.locator(`${RESULT_PANEL} .verdict-title`)).toHaveText(
-      /COUNTEREXAMPLE_FOUND|QED_VERIFIED|UNSAT_CONFLICT/,
-    );
-
-    // 重置规则集：自定义规则、编译输出与输入框一并清空
-    await clickAction(page, "reset-rules");
-    await expectRuleIds(page, ["R1", "R2"]);
-    await expect(page.locator(`${MUS_PANEL} .nl-output`)).toHaveCount(0);
-    await expect(page.locator("#nl-input")).toHaveValue("");
-    await expect(page.locator(`${RESULT_PANEL} .verdict`)).toHaveCount(0);
-  });
-
-  test("自然语言输入异常：空输入 / 无法解析 / 无关规则均明确提示未能编译", async ({ page }) => {
-    await openApp(page);
-    const output = page.locator(`${MUS_PANEL} .nl-output`);
-
-    // 空输入
-    await clickAction(page, "compile-nl");
-    await expect(output).toBeVisible();
-    await expect(output).toContainText("未能编译：未生成任何规则，当前规则集未变更。");
-    await expect(output).toContainText("输入为空，未能编译任何规则");
-    await expect(output.locator(".rule-item")).toHaveCount(0);
-    await expectRuleIds(page, ["R1", "R2", "R3"]);
-    await expect(page.locator(`${RULES_PANEL} .rule-item .tag--warn`)).toHaveCount(0);
-
-    // 无法解析的句子
-    await page.locator("#nl-input").fill("今天天气不错");
-    await clickAction(page, "compile-nl");
-    await expect(output).toContainText("未能编译：未生成任何规则，当前规则集未变更。");
-    await expect(output).toContainText("未识别的规则片段: 今天天气不错");
-    await expect(output.locator(".rule-item")).toHaveCount(0);
-    await expectRuleIds(page, ["R1", "R2", "R3"]);
-    await expect(page.locator(`${RULES_PANEL} .rule-item .tag--warn`)).toHaveCount(0);
-
-    // 与当前预设变量无关的规则（排班预设里写 GPA）
-    await page.locator("#nl-input").fill("GPA 必须 3.5");
-    await clickAction(page, "compile-nl");
-    await expect(output).toContainText("未能编译：未生成任何规则，当前规则集未变更。");
-    await expect(output).toContainText("未识别的规则片段: GPA 必须 3.5");
-    await expect(output.locator(".rule-item")).toHaveCount(0);
-    await expectRuleIds(page, ["R1", "R2", "R3"]);
-    await expect(page.locator(`${RULES_PANEL} .rule-item .tag--warn`)).toHaveCount(0);
-
-    // 同一句在含 GPA 变量的预设 2 上正常编译
-    await switchPreset(page, "preset_2");
-    await page.locator("#nl-input").fill("GPA 必须 3.5");
-    await clickAction(page, "compile-nl");
-    const output2 = page.locator(`${MUS_PANEL} .nl-output`);
-    await expect(output2).not.toContainText("未能编译");
-    await expect(output2.locator(".rule-item")).toHaveCount(1);
-    await expect(output2.locator(".rule-item .rule-id")).toHaveText(["N1"]);
-    await expectRuleIds(page, ["R1", "R2", "N1"]);
-  });
-
-  test("MUS 多冲突核边界：只返回一个 MUS 并提示删除单条仍可能不可满足", async ({ page }) => {
-    await openApp(page);
-    await page
-      .locator("#nl-input")
-      .fill("D1 必须由 Alice 值班；D1 必须由 Bob 值班；D2 必须由 Carol 值班；D2 必须由 Dave 值班");
-    await clickAction(page, "compile-nl");
-    await expectRuleIds(page, ["R1", "R2", "R3", "N1", "N2", "N3", "N4"]);
-
-    await runJudge(page);
-    await expectVerdict(page, "UNSAT_CONFLICT");
-    await expect(page.locator(`${RESULT_PANEL} .verdict--unsat .chip`)).toHaveText(["N3", "N4"]);
-    await expectMusHighlight(page, ["N3", "N4"]);
-
-    const musPanel = page.locator(MUS_PANEL);
-    await expect(musPanel).toContainText("当前存在多个冲突核，求解器只返回其中一个极小冲突核");
-    await expect(musPanel).not.toContainText("删掉其中任一条即可恢复可满足");
-    const musItems = musPanel.locator(".mus-item");
-    await expect(musItems).toHaveCount(2);
-    await expect(musItems.nth(0)).toContainText("删除 N3 → 可满足：否，判定 UNSAT_CONFLICT");
-    await expect(musItems.nth(1)).toContainText("删除 N4 → 可满足：否，判定 UNSAT_CONFLICT");
-  });
+test('画布铺满，三案及透视没有页面滚动', async ({ page }) => {
+  for (const selector of ['#next','#next','#next','#xray-toggle']) {
+    await page.click(selector);
+    const size = page.viewportSize()!;
+    expect(await page.locator('.tribunal-canvas').boundingBox()).toEqual({ x:0,y:0,...size });
+    expect(await page.evaluate(() => ({ width:document.documentElement.scrollWidth, height:document.documentElement.scrollHeight }))).toEqual(size);
+  }
 });

@@ -1,30 +1,39 @@
 :root {
-  /* 换皮入口：只改这里即可 */
-  --color-bg: #f5f6f8;
-  --color-surface: #ffffff;
-  --color-surface-muted: #eef1f5;
-  --color-border: #d5dbe3;
-  --color-text: #1b2430;
-  --color-text-muted: #5b6776;
+  /* 暖木桌游审判沙盘 */
+  --wood-deep: #1c110a;
+  --wood-panel: #342115;
+  --wood-panel-2: #24160d;
+  --brass: #c99a4a;
+  --brass-bright: #f0c576;
+  --brass-dim: rgba(201, 154, 74, 0.55);
+  --parchment: #f6ead2;
+  --parchment-deep: #ead8b6;
+  --ink: #2c1c11;
+  --ink-soft: #6b4c30;
+  --cream: #f7e9cf;
+  --cream-muted: rgba(247, 233, 207, 0.68);
+  --seal-red: #b53529;
+  --seal-red-bright: #e05a47;
+  --fair-green: #4c9a63;
+  --fair-green-bright: #79cf90;
+  --amber: #e3a83f;
+  --cyan: #7ac9f2;
 
-  --color-accent: #2f5bea;
-  --color-accent-soft: #e6edff;
-  --color-danger: #c0392b;
-  --color-danger-soft: #fdecea;
-  --color-success: #1e7e4f;
-  --color-success-soft: #e6f4ec;
-  --color-warn: #a36100;
-  --color-warn-soft: #fff3dc;
+  /* 全息逻辑蓝图 */
+  --blue-bg: #061320;
+  --blue-panel: #0b2234;
+  --blue-panel-2: #071a2a;
+  --blue-line: rgba(255, 179, 71, 0.55);
+  --blue-amber: #ffb347;
+  --blue-gold: #ffd58a;
+  --blue-cyan: #8ad8ff;
+  --blue-text: #d7ecff;
 
-  --radius-sm: 4px;
-  --radius-md: 8px;
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 24px;
+  --font-display: "STKaiti", "KaiTi", "Songti SC", "SimSun", "Microsoft YaHei", serif;
+  --font-sans: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", "SFMono-Regular", "Microsoft YaHei", monospace;
 
-  --font-sans: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "Consolas", "SFMono-Regular", monospace;
-  --shadow-panel: 0 1px 2px rgba(16, 24, 40, 0.08);
+  --shadow-island: 0 14px 36px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 232, 186, 0.16);
+  --shadow-dock: 0 -10px 40px rgba(0, 0, 0, 0.42), 0 16px 40px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 232, 186, 0.18);
 }

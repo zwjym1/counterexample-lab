@@ -1,503 +1,374 @@
+import * as THREE from 'three';
 import datasetJson from '../../data/counterexample_lab_presets_payload.json';
 import { compileRulesLocal } from '../ai/ruleCompiler';
 import { validateCustomPresetText } from '../core/customRuleSet';
+import { buildXRayData } from '../core/diagnostics';
 import { evaluatePreset } from '../core/ruleEngine';
+import { FloatingHud } from '../components/FloatingHud';
+import { XRayDrawer } from '../components/XRayDrawer';
+import { LogicThemeController } from '../scene/LogicThemeController';
+import { RuleCardsAndChains3D, type RuleCardData } from '../scene/RuleCardsAndChains3D';
+import { detectSceneKind } from '../scene/scenarioConfig';
+import { TribunalBoard3D } from '../scene/TribunalBoard3D';
 import type {
   CompiledRule,
   CounterexampleEvalResult,
-  DomainValue,
   PresetDataset,
   PresetPayload,
+  RuleOperator,
 } from '../types/counterexample';
+import { SoundEngine } from '../utils/sound';
+import { cases, computePressure, demand } from '../utils/verdictCopy';
 import './styles.css';
 
 const dataset = datasetJson as PresetDataset;
 
-interface AppState {
-  presetId: string;
-  patchCount: number;
-  overApplied: boolean;
-  customRules: CompiledRule[];
-  nextCustomNumber: number;
-  result: CounterexampleEvalResult | null;
-  compileOutput: {
-    provider: string;
-    fallbackUsed: boolean;
-    rules: CompiledRule[];
-    warnings: string[];
-  } | null;
-  nlText: string;
-  importedPreset: PresetPayload | null;
-  usingCustom: boolean;
-  importText: string;
-  importErrors: string[];
-  importNotice: string | null;
-}
-
-const state: AppState = {
-  presetId: dataset.presets[0].presetId,
-  patchCount: 0,
-  overApplied: false,
-  customRules: [],
-  nextCustomNumber: 1,
-  result: null,
-  compileOutput: null,
-  nlText: '',
-  importedPreset: null,
-  usingCustom: false,
-  importText: '',
-  importErrors: [],
-  importNotice: null,
-};
-
-function getActivePreset(): PresetPayload {
-  if (state.usingCustom && state.importedPreset) return state.importedPreset;
-  const preset = dataset.presets.find((item) => item.presetId === state.presetId);
-  if (!preset) throw new Error(`未找到预设: ${state.presetId}`);
+const builtinKeys = ['preset_1', 'preset_2', 'preset_3'] as const;
+type BuiltinKey = typeof builtinKeys[number];
+type PresetKey = BuiltinKey | 'custom' | 'stress20';
+function getBuiltinPreset(presetId: BuiltinKey): PresetPayload {
+  const preset = dataset.presets.find((item) => item.presetId === presetId);
+  if (!preset) throw new Error(`未找到预设: ${presetId}`);
   return preset;
 }
 
-function currentRules(preset: PresetPayload): CompiledRule[] {
-  return [
-    ...preset.initialRules,
-    ...preset.patchSequenceForQED.slice(0, state.patchCount),
-    ...(state.overApplied ? [preset.overConstraintForUNSAT] : []),
-    ...state.customRules,
-  ];
-}
-
-function ruleOrigin(rule: CompiledRule, preset: PresetPayload): { label: string; cls: string } {
-  if (state.customRules.some((item) => item.ruleId === rule.ruleId)) {
-    return { label: '自然语言', cls: 'tag--warn' };
-  }
-  if (preset.initialRules.some((item) => item.ruleId === rule.ruleId)) {
-    return { label: '初始', cls: '' };
-  }
-  if (rule.ruleId === preset.overConstraintForUNSAT.ruleId) {
-    return { label: '过度约束', cls: 'tag--danger' };
-  }
-  return { label: '补丁', cls: 'tag--success' };
-}
-
-function escapeHtml(value: unknown): string {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function formatValue(value: DomainValue): string {
-  return typeof value === 'number' ? String(value) : `"${value}"`;
-}
-
-function renderAssignment(assignment: Record<string, DomainValue>): string {
-  const rows = Object.entries(assignment)
-    .map(
-      ([varId, value]) =>
-        `<tr><td>${escapeHtml(varId)}</td><td>${escapeHtml(formatValue(value))}</td></tr>`,
-    )
-    .join('');
-  return `<table class="assignment"><thead><tr><th>变量</th><th>取值</th></tr></thead><tbody>${rows}</tbody></table>`;
-}
-
-function renderResult(preset: PresetPayload, rules: CompiledRule[]): string {
-  const result = state.result;
-  if (!result) {
-    return '<p class="muted">尚未运行。点击上方「运行判定」查看三阶段结果。</p>';
-  }
-
-  if (result.verdict === 'COUNTEREXAMPLE_FOUND') {
-    return `
-      <div class="verdict verdict--counterexample">
-        <div class="verdict-title">COUNTEREXAMPLE_FOUND</div>
-        <div>找到荒谬度达到阈值的反例（最大化荒谬度解）。</div>
-        <div class="score">${escapeHtml(result.absurdityScore)}</div>
-        <div class="muted">荒谬度分数 / 阈值 ${escapeHtml(result.absurdityThreshold)}</div>
-        <dl class="kv">
-          <dt>公式</dt><dd>${escapeHtml(preset.absurdityFormula)}</dd>
-          <dt>可满足</dt><dd>${result.satisfiable ? '是' : '否'}</dd>
-          <dt>求解耗时</dt><dd>${result.solveMs.toFixed(2)} ms</dd>
-          <dt>参与规则</dt><dd>${escapeHtml(result.rulesEvaluated.join(', '))}</dd>
-        </dl>
-        <h3>反例变量取值</h3>
-        ${result.counterexample ? renderAssignment(result.counterexample) : '<p class="muted">无</p>'}
-      </div>
-    `;
-  }
-
-  if (result.verdict === 'QED_VERIFIED') {
-    return `
-      <div class="verdict verdict--qed">
-        <div class="verdict-title">QED_VERIFIED</div>
-        <div>可满足，且不存在荒谬度 ≥ 阈值 ${escapeHtml(result.absurdityThreshold)} 的反例，零反例闭环。</div>
-        <dl class="kv">
-          <dt>最大荒谬度</dt><dd>${escapeHtml(result.absurdityScore)}（&lt; ${escapeHtml(result.absurdityThreshold)}）</dd>
-          <dt>公式</dt><dd>${escapeHtml(preset.absurdityFormula)}</dd>
-          <dt>求解耗时</dt><dd>${result.solveMs.toFixed(2)} ms</dd>
-          <dt>参与规则</dt><dd>${escapeHtml(result.rulesEvaluated.join(', '))}</dd>
-        </dl>
-        <h3>合法解示例</h3>
-        ${result.legalSolution ? renderAssignment(result.legalSolution) : '<p class="muted">无</p>'}
-      </div>
-    `;
-  }
-
-  const musSet = new Set(result.musRuleIds);
-  const musRules = rules.filter((rule) => musSet.has(rule.ruleId));
-  const hasMus = result.musRuleIds.length > 0;
-  const musSummary = hasMus
-    ? `当前规则集不可满足，存在最小冲突核 MUS（${result.musRuleIds.length} 条）：`
-    : '当前规则集不可满足；冲突来自硬公理，未提取到软规则 MUS：';
-  return `
-    <div class="verdict verdict--unsat">
-      <div class="verdict-title">UNSAT_CONFLICT</div>
-      <div>${musSummary}</div>
-      ${
-        hasMus
-          ? `<div class="chips" style="margin-top: var(--space-2);">
-        ${result.musRuleIds.map((id) => `<span class="chip">${escapeHtml(id)}</span>`).join('')}
-      </div>`
-          : ''
-      }
-      <dl class="kv">
-        <dt>可满足</dt><dd>否</dd>
-        <dt>求解耗时</dt><dd>${result.solveMs.toFixed(2)} ms</dd>
-        <dt>参与规则</dt><dd>${escapeHtml(result.rulesEvaluated.join(', '))}</dd>
-      </dl>
-      ${
-        musRules.length > 0
-          ? `<ul class="mus-list" style="margin-top: var(--space-2);">
-        ${musRules
-          .map(
-            (rule) =>
-              `<li class="mus-item"><span class="rule-id">${escapeHtml(rule.ruleId)}</span> ${escapeHtml(rule.description)}</li>`,
-          )
-          .join('')}
-      </ul>`
-          : ''
-      }
-    </div>
-  `;
-}
-
-function renderMusPanel(preset: PresetPayload, rules: CompiledRule[]): string {
-  const result = state.result;
-  if (!result || result.verdict !== 'UNSAT_CONFLICT') {
-    return '<p class="muted">仅当判定结果为 UNSAT_CONFLICT 时，这里会高亮最小冲突核（MUS）并验证删除效果。</p>';
-  }
-  if (result.musRuleIds.length === 0) {
-    return '<p class="muted">当前不可满足来自硬公理冲突，MUS 提取仅针对非硬公理规则，因此没有可逐条删除验证的软规则。</p>';
-  }
-
-  const musSet = new Set(result.musRuleIds);
-  const verification = result.musRuleIds.map((ruleId) => {
-    const reduced = rules.filter((rule) => rule.ruleId !== ruleId);
-    const reducedResult = evaluatePreset(preset, reduced);
-    return { ruleId, verdict: reducedResult.verdict, satisfiable: reducedResult.satisfiable };
+function buildStressPreset(base: PresetPayload): PresetPayload {
+  const fullDomain = ['Alice', 'Bob', 'Carol', 'Dave'];
+  const shiftIds = base.variables.map((variable) => variable.varId);
+  const extraRules: CompiledRule[] = [];
+  const pushRule = (
+    ruleId: string,
+    description: string,
+    operator: RuleOperator,
+    scope: string[],
+    params: Record<string, unknown>,
+  ): void => {
+    extraRules.push({ ruleId, description, scope, operator, params, isHardAxiom: false });
+  };
+  shiftIds.forEach((varId, index) => {
+    pushRule(`R${8 + index}`, `${varId} 可排任意成员（冗余白名单）`, 'in', [varId], { values: [...fullDomain] });
   });
-  const allRestored = verification.every((item) => item.satisfiable);
-  const summary = allRestored
-    ? '<p>删掉其中任一条即可恢复可满足（以下为求解器对删除后规则集的实测）：</p>'
-    : '<p>当前存在多个冲突核，求解器只返回其中一个极小冲突核；删除其中单条后规则集仍可能不可满足（以下为实测）：</p>';
+  pushRule('R13', '每位成员最多值班 5 次（冗余上限）', 'max_load_lte', shiftIds, { limit: 5 });
+  pushRule('R14', '每位成员最多值班 4 次（冗余上限）', 'max_load_lte', shiftIds, { limit: 4 });
+  pushRule('R15', '每位成员至少值班 0 次（冗余下限）', 'min_load_gte', shiftIds, { limit: 0 });
+  pushRule('R16', 'Bob 最多值班 5 次（冗余上限）', 'member_load_lte', shiftIds, { member: 'Bob', limit: 5 });
+  pushRule('R17', 'Carol 最多值班 5 次（冗余上限）', 'member_load_lte', shiftIds, { member: 'Carol', limit: 5 });
+  pushRule('R18', 'Dave 最多值班 5 次（冗余上限）', 'member_load_lte', shiftIds, { member: 'Dave', limit: 5 });
+  pushRule('R19', 'D1 只能是四名成员之一（冗余白名单）', 'in', ['D1'], { values: [...fullDomain] });
+  pushRule('R20', 'D5 不得由 Nobody 值班（永真约束）', 'neq', ['D5'], { value: 'Nobody' });
 
-  return `
-    <div class="chips">
-      ${result.musRuleIds.map((id) => `<span class="chip">${escapeHtml(id)}</span>`).join('')}
-    </div>
-    ${summary}
-    <ul class="mus-list">
-      ${verification
-        .map(
-          (item) =>
-            `<li class="mus-item">删除 <span class="rule-id">${escapeHtml(item.ruleId)}</span> → 可满足：${
-              item.satisfiable ? '是' : '否'
-            }，判定 <strong>${escapeHtml(item.verdict)}</strong></li>`,
-        )
-        .join('')}
-    </ul>
-    <p class="muted">MUS 规则 ID：${escapeHtml([...musSet].join(', '))}</p>
-  `;
+  return {
+    presetId: 'stress_20',
+    name: '20 条规则瞬间死锁',
+    variables: base.variables,
+    absurdityFormula: base.absurdityFormula,
+    absurdityThreshold: base.absurdityThreshold,
+    initialRules: [
+      ...base.initialRules,
+      ...base.patchSequenceForQED,
+      base.overConstraintForUNSAT,
+      ...extraRules,
+    ],
+    patchSequenceForQED: [],
+    overConstraintForUNSAT: base.overConstraintForUNSAT,
+  };
 }
 
-function renderImportFeedback(): string {
-  if (state.importErrors.length > 0) {
-    return `
-      <div class="import-feedback import-errors" role="alert">
-        <div class="import-error-title">导入失败：${state.importErrors.length} 项校验未通过，当前规则集未变更</div>
-        <ul class="import-error-list">
-          ${state.importErrors.map((error) => `<li>${escapeHtml(error)}</li>`).join('')}
-        </ul>
-      </div>
-    `;
+class TribunalApp {
+  private readonly theme = new LogicThemeController();
+  private readonly sound = new SoundEngine();
+  private readonly board: TribunalBoard3D;
+  private readonly ruleCards: RuleCardsAndChains3D;
+  private readonly hud: FloatingHud;
+  private readonly xray: XRayDrawer;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly stressPreset: PresetPayload;
+  private timer: number | null = null;
+  private chipPitchToggle = false;
+  private presetKey: PresetKey = 'preset_1';
+  private preset = getBuiltinPreset('preset_1');
+  private rules: CompiledRule[] = [];
+  private result!: CounterexampleEvalResult;
+  private nextNumber = 1;
+  private closed = new Set<PresetKey>();
+  constructor() {
+    const container = document.getElementById('app');
+    if (!container) throw new Error('缺少 #app 容器');
+    container.innerHTML = '<div class="stage" id="stage"><div class="hud-layer" id="hud-layer"></div></div>';
+    const stage = document.getElementById('stage') as HTMLElement;
+    const hudLayer = document.getElementById('hud-layer') as HTMLElement;
+
+    this.stressPreset = buildStressPreset(getBuiltinPreset('preset_1'));
+    this.board = new TribunalBoard3D(stage, this.theme, {
+      onChipLand: () => {
+        this.chipPitchToggle = !this.chipPitchToggle;
+        this.sound.woodTap(this.chipPitchToggle ? 1 : 0.86);
+      },
+    });
+    this.ruleCards = new RuleCardsAndChains3D(this.board.scene, this.board.getCamera(), this.theme, {
+      onDeleteRule: (ruleId) => this.handleDeleteRule(ruleId),
+      onCardSlam: () => this.sound.cardSlam(),
+      onChainAlarm: () => this.sound.chainAlarm(),
+      onChainSnap: () => this.sound.chainSnap(),
+    });
+    this.board.registerUpdatable((dt, elapsed) => this.ruleCards.update(dt, elapsed));
+
+    this.hud = new FloatingHud(hudLayer, {
+      tear: id => this.handleDeleteRule(id),
+      move: step => {
+        if (!step) return this.activate(this.presetKey, this.preset);
+        const index = builtinKeys.findIndex(key => key === this.presetKey);
+        const key = builtinKeys[(Math.max(index, 0) + step + builtinKeys.length) % builtinKeys.length];
+        this.activate(key, getBuiltinPreset(key));
+      },
+      play: id => {
+        const card = this.available().find(rule => rule.ruleId === id);
+        if (!card) return;
+        this.rules.push(card);
+        this.present('play');
+      },
+      write: text => this.write(text),
+      importCase: text => this.importCase(text),
+      xray: () => this.toggle(),
+      sound: () => {
+        this.hud.setSound(this.sound.toggle());
+        if (this.sound.enabled) this.sound.woodTap(1);
+      },
+    });
+    this.xray = new XRayDrawer(hudLayer, () => this.toggle(), () => this.activate('stress20', this.stressPreset));
+    this.hud.setSound(this.sound.enabled);
+    this.activate(this.presetKey, this.preset);
+    this.bindCanvasEvents();
+    this.bindKeyboard();
+    this.exposeDebugApi();
+    window.addEventListener('beforeunload', () => this.dispose());
+
   }
-  if (state.importNotice) {
-    return `<p class="import-success">${escapeHtml(state.importNotice)}</p>`;
+
+  private activate(key: PresetKey, preset: PresetPayload) {
+    this.presetKey = key;
+    this.preset = preset;
+    this.rules = [...preset.initialRules];
+    this.nextNumber = 1;
+    this.present('open');
   }
-  return '';
-}
 
-function renderCompileOutput(): string {
-  const output = state.compileOutput;
-  if (!output) return '';
-  const rulesHtml =
-    output.rules.length > 0
-      ? `<ul class="rule-list">${output.rules
-          .map(
-            (rule) =>
-              `<li class="rule-item"><div class="rule-head"><span class="rule-id">${escapeHtml(rule.ruleId)}</span><span class="tag tag--warn">${escapeHtml(rule.operator)}</span></div><div class="rule-desc">${escapeHtml(rule.description)}</div></li>`,
-          )
-          .join('')}</ul>`
-      : '<p class="nl-error">未能编译：未生成任何规则，当前规则集未变更。</p>';
-  const warningsHtml =
-    output.warnings.length > 0
-      ? `<ul class="warning-list">${output.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>`
-      : '';
-  return `
-    <div class="nl-output">
-      <div>编译通道：<span class="tag tag--warn">${escapeHtml(output.provider)}</span>
-        <span class="muted">fallbackUsed=${String(output.fallbackUsed)}</span></div>
-      ${rulesHtml}
-      ${warningsHtml}
-    </div>
-  `;
-}
+  private available() {
+    const { patchSequenceForQED, overConstraintForUNSAT } = this.preset;
+    const available = (rule: CompiledRule) => !this.rules.includes(rule);
+    return [...patchSequenceForQED.filter(available).slice(0, 3),
+      ...(available(overConstraintForUNSAT) && !this.preset.initialRules.includes(overConstraintForUNSAT) ? [overConstraintForUNSAT] : [])];
+  }
 
-function render(): void {
-  const preset = getActivePreset();
-  const isCustomActive = state.usingCustom && state.importedPreset !== null;
-  const rules = currentRules(preset);
-  const musSet = new Set(state.result?.verdict === 'UNSAT_CONFLICT' ? state.result.musRuleIds : []);
-  const nextPatch = preset.patchSequenceForQED[state.patchCount];
-  const allPatchesApplied = state.patchCount >= preset.patchSequenceForQED.length;
-  const overId = preset.overConstraintForUNSAT.ruleId;
-  const presetLabel = isCustomActive
-    ? `<span class="tag tag--warn custom-badge">自定义规则集</span> ${escapeHtml(preset.name)}（${escapeHtml(preset.presetId)}）`
-    : `${escapeHtml(preset.name)}（${escapeHtml(preset.presetId)}）`;
+  private caption(rule: CompiledRule) {
+    return demand(rule, detectSceneKind(this.preset), this.presetKey === 'custom');
+  }
 
-  const app = document.getElementById('app');
-  if (!app) return;
+  private syncCards(animateNew: boolean) {
+    const blueprint = this.theme.isBlueprint;
+    const cards = this.rules.map((rule): RuleCardData => {
+      const originTone = rule === this.preset.overConstraintForUNSAT ? 'over' :
+        this.preset.initialRules.includes(rule) ? 'initial' : this.preset.patchSequenceForQED.includes(rule) ? 'patch' : 'custom';
+      return {
+        rule: blueprint ? rule : { ...rule, description: this.caption(rule) },
+        originTone, originLabel: { over: '加码', initial: '原规矩', patch: '堵漏', custom: '手写' }[originTone],
+      };
+    });
+    this.ruleCards.setCards({ cards, musIds: this.result.musRuleIds, blueprint, animateNew });
+  }
 
-  app.innerHTML = `
-    <div class="app">
-      <header class="topbar">
-        <div>
-          <h1>反例实验室 · Counterexample Lab</h1>
-          <div class="subtitle">三阶段判定：COUNTEREXAMPLE_FOUND / QED_VERIFIED / UNSAT_CONFLICT</div>
-        </div>
-        <div class="muted">当前预设：${presetLabel}</div>
-      </header>
+  private present(action: 'open' | 'play' | 'tear') {
+    this.clearTimer();
+    const preset = this.preset;
+    const kind = detectSceneKind(preset);
+    const result = this.result = evaluatePreset(preset, this.rules);
+    const conflict = result.verdict === 'UNSAT_CONFLICT';
+    const solved = result.verdict === 'QED_VERIFIED';
+    this.board.applyJudgement({ preset, kind, verdict: result.verdict,
+      assignment: result.counterexample ?? result.legalSolution ?? null,
+      mode: conflict ? 'clear' : action === 'open' ? 'slam' : 'spring',
+    });
+    this.board.setConflictMode(conflict);
+    this.syncCards(action === 'play');
+    if (action === 'play' && conflict) this.sound.cardSlam();
+    const resolved = action === 'tear' && !conflict;
+    const stamp = solved && (resolved || this.closed.has(this.presetKey));
+    const custom = this.presetKey === 'custom';
+    if (resolved && solved && !custom) this.closed.add(this.presetKey);
+    const title = custom ? '自定义 · ' + preset.name : this.presetKey === 'stress20' ? '排班特案 · 20 条规矩' : cases[kind];
+    this.hud.render(title, kind, result, this.available().map(rule => ({
+      id: rule.ruleId, label: this.caption(rule), strict: rule === preset.overConstraintForUNSAT,
+    })), {
+      progress: builtinKeys.map(key => ({ current: key === this.presetKey, closed: this.closed.has(key) })),
+      conflictCards: this.rules.filter(rule => result.musRuleIds.includes(rule.ruleId))
+        .map(rule => ({ id: rule.ruleId, label: this.caption(rule) })),
+      stamp, resolved, custom,
+    });
+    if (this.xray.isOpen) this.xray.render(this.diagnostics());
+    if (conflict) this.board.triggerShake(0.11, 0.32);
+    else this.timer = window.setTimeout(() => {
+      this.timer = null;
+      if (solved || stamp) this.sound.settleChime();
+      else this.sound.comedicThud();
+    }, 550);
+  }
 
-      <main class="layout">
-        <aside class="panel" aria-label="预设与规则集">
-          <h2>预设切换</h2>
-          <div class="preset-list">
-            ${dataset.presets
-              .map(
-                (item) =>
-                  `<button type="button" class="btn ${!state.usingCustom && item.presetId === state.presetId ? 'is-active' : ''}" data-action="preset" data-preset-id="${escapeHtml(item.presetId)}">${escapeHtml(item.name)}</button>`,
-              )
-              .join('')}
-            ${
-              state.importedPreset
-                ? `<button type="button" class="btn ${state.usingCustom ? 'is-active' : ''}" data-action="preset" data-preset-id="${escapeHtml(state.importedPreset.presetId)}" data-custom="true">自定义规则集 · ${escapeHtml(state.importedPreset.name)}</button>`
-                : ''
-            }
-          </div>
+  private handleDeleteRule(id: string) {
+    if (!this.result.musRuleIds.includes(id)) return;
+    this.ruleCards.burstChain(id);
+    this.rules = this.rules.filter(rule => rule.ruleId !== id);
+    this.present('tear');
+  }
 
-          <hr class="section-divider" />
-          <h2>当前规则集（${rules.length} 条）</h2>
-          <ul class="rule-list">
-            ${rules
-              .map((rule) => {
-                const origin = ruleOrigin(rule, preset);
-                const isMus = musSet.has(rule.ruleId);
-                return `<li class="rule-item ${isMus ? 'is-mus' : ''}">
-                  <div class="rule-head">
-                    <span class="rule-id">${escapeHtml(rule.ruleId)}</span>
-                    <span class="tag ${origin.cls}">${origin.label}</span>
-                    ${isMus ? '<span class="tag tag--danger">MUS</span>' : ''}
-                  </div>
-                  <div class="rule-desc">${escapeHtml(rule.description)}</div>
-                  <div class="rule-meta">${escapeHtml(rule.operator)}</div>
-                </li>`;
-              })
-              .join('')}
-          </ul>
+  private write(text: string) {
+    const occupied = new Set([...this.rules, ...this.preset.patchSequenceForQED, this.preset.overConstraintForUNSAT].map(r => r.ruleId));
+    const compiled = compileRulesLocal(text.trim(), this.preset.variables, { ruleIdPrefix: 'N', startRuleNumber: this.nextNumber });
+    if (!compiled.rules.length || compiled.warnings.length) {
+      this.hud.reject('未能编译，规矩未变。' + compiled.warnings.join('；'));
+      this.sound.softError();
+      return false;
+    }
+    for (const rule of compiled.rules) {
+      while (occupied.has('N' + this.nextNumber)) this.nextNumber++;
+      this.rules.push({ ...rule, ruleId: 'N' + this.nextNumber++ });
+    }
+    this.present('play');
+    return true;
+  }
 
-          <div class="btn-row">
-            <button type="button" class="btn" data-action="add-patch" ${allPatchesApplied ? 'disabled' : ''}>
-              ${allPatchesApplied ? '补丁已全部叠加' : `叠加补丁 ${escapeHtml(nextPatch.ruleId)}`}
-            </button>
-            <button type="button" class="btn ${state.overApplied ? 'is-active' : ''}" data-action="toggle-over">
-              ${state.overApplied ? `移除过度约束 ${escapeHtml(overId)}` : `叠加过度约束 ${escapeHtml(overId)}`}
-            </button>
-            <button type="button" class="btn" data-action="reset-rules">重置规则集</button>
-          </div>
+  private importCase(text: string) {
+    const validation = validateCustomPresetText(text);
+    if (!validation.ok) {
+      this.hud.importErrors(validation.errors);
+      this.sound.softError();
+      return;
+    }
+    const reservedIds = new Set(dataset.presets.map((item) => item.presetId));
+    let customPresetId = validation.preset.presetId;
+    if (reservedIds.has(customPresetId)) customPresetId = `custom_${customPresetId}`;
+    const imported: PresetPayload = { ...validation.preset, presetId: customPresetId };
+    this.hud.clearImportErrors();
+    this.hud.closeImportModal();
+    if (this.theme.isBlueprint) this.toggle();
+    this.activate('custom', imported);
+  }
 
-          <hr class="section-divider" />
-          <h2>导入自定义规则集</h2>
-          <div class="import-box">
-            <label class="file-label" for="custom-file-input">选择本地 JSON 文件</label>
-            <input type="file" id="custom-file-input" class="file-input" accept=".json,application/json" />
-            <textarea id="custom-json-input" class="nl-input import-input" placeholder="或直接粘贴单个预设 JSON（variables / initialRules / patchSequenceForQED / overConstraintForUNSAT / absurdityFormula / absurdityThreshold）">${escapeHtml(state.importText)}</textarea>
-            <div class="btn-row">
-              <button type="button" class="btn" data-action="import-custom">导入自定义规则集</button>
-            </div>
-            ${renderImportFeedback()}
-          </div>
-        </aside>
+  private diagnostics() { return buildXRayData(this.preset, this.rules, this.result); }
 
-        <section class="panel" aria-label="判定结果">
-          <h2>运行判定</h2>
-          <button type="button" class="btn btn-primary" data-action="run">运行判定</button>
-          <div class="muted">荒谬度公式：${escapeHtml(preset.absurdityFormula)} · 阈值 ${escapeHtml(preset.absurdityThreshold)}</div>
-          ${renderResult(preset, rules)}
-        </section>
+  private toggle() {
+    this.theme.toggle();
+    this.hud.setTheme(this.theme.isBlueprint);
+    this.syncCards(false);
+    if (this.theme.isBlueprint) {
+      this.xray.open();
+      this.xray.render(this.diagnostics());
+    } else this.xray.close();
+    this.sound.scanWhoosh();
+  }
 
-        <aside class="panel" aria-label="MUS 与自然语言规则">
-          <h2>最小冲突核（MUS）</h2>
-          ${renderMusPanel(preset, rules)}
+  private clearTimer(): void {
+    if (this.timer !== null) {
+      window.clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+  private bindCanvasEvents(): void {
+    const canvas = this.board.getCanvas();
+    let press: { id: string; pointer: number; x: number; y: number; result: CounterexampleEvalResult } | null = null;
+    canvas.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      const id = this.pickDeleteButton(event);
+      if (!id) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      canvas.setPointerCapture(event.pointerId);
+      press = { id, pointer: event.pointerId, x: event.clientX, y: event.clientY, result: this.result };
+    }, true);
+    canvas.addEventListener('lostpointercapture', () => { press = null; });
+    canvas.addEventListener('pointermove', event => {
+      if (press?.pointer === event.pointerId) event.stopImmediatePropagation();
+    }, true);
+    canvas.addEventListener('pointerup', event => {
+      if (press?.pointer !== event.pointerId) return;
+      event.stopImmediatePropagation();
+      const start = press;
+      press = null;
+      if (start.result === this.result && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 7) this.handleDeleteRule(start.id);
+    }, true);
+    canvas.addEventListener('pointermove', (event) => {
+      const ruleId = this.pickDeleteButton(event);
+      this.ruleCards.setHoveredDelete(ruleId);
+      canvas.style.cursor = ruleId ? 'pointer' : 'default';
+    });
+    canvas.addEventListener('pointerleave', () => {
+      this.ruleCards.setHoveredDelete(null);
+      canvas.style.cursor = 'default';
+    });
+  }
 
-          <hr class="section-divider" />
-          <h2>自然语言规则（零 Key 正则降级）</h2>
-          <textarea id="nl-input" class="nl-input" placeholder="例如：每人最多值班 2 次；禁止连续值班；GPA 至少 3.5；零处分；论文至少 1 篇">${escapeHtml(state.nlText)}</textarea>
-          <div class="btn-row">
-            <button type="button" class="btn" data-action="compile-nl">编译并加入规则集</button>
-            <button type="button" class="btn" data-action="clear-custom" ${state.customRules.length === 0 ? 'disabled' : ''}>清空自然语言规则</button>
-          </div>
-          ${renderCompileOutput()}
-        </aside>
-      </main>
-    </div>
-  `;
+  private pickDeleteButton(event: PointerEvent): string | null {
+    const canvas = this.board.getCanvas();
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndc = new THREE.Vector2(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    return this.ruleCards.handlePointer(ndc, this.board.getCamera(), this.raycaster);
+  }
+  private bindKeyboard(): void {
+    window.addEventListener('keydown', (event) => {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (event.key === 'Escape') {
+        if (this.hud.importing) this.hud.closeImportModal();
+        else if (this.theme.isBlueprint) this.toggle();
+        else this.hud.clearNl();
+      } else if (!typing && !this.hud.importing && !event.repeat && event.key.toLowerCase() === 't') {
+        event.preventDefault();
+        this.toggle();
+      }
+    });
+  }
 
-  bindEvents();
-}
-
-function invalidateResult(): void {
-  state.result = null;
-}
-
-function bindEvents(): void {
-  const app = document.getElementById('app');
-  if (!app) return;
-
-  app.querySelectorAll<HTMLButtonElement>('[data-action]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const action = button.dataset.action;
-      const preset = getActivePreset();
-
-      if (action === 'preset') {
-        if (button.dataset.custom === 'true' && state.importedPreset) {
-          state.usingCustom = true;
-          state.presetId = state.importedPreset.presetId;
-        } else {
-          state.usingCustom = false;
-          state.presetId = button.dataset.presetId ?? state.presetId;
-        }
-        state.patchCount = 0;
-        state.overApplied = false;
-        state.customRules = [];
-        state.nextCustomNumber = 1;
-        state.compileOutput = null;
-        state.nlText = '';
-        invalidateResult();
-      } else if (action === 'import-custom') {
-        const importInput = document.getElementById('custom-json-input') as HTMLTextAreaElement | null;
-        if (importInput) state.importText = importInput.value;
-        const validation = validateCustomPresetText(state.importText);
-        if (!validation.ok) {
-          state.importErrors = validation.errors;
-          state.importNotice = null;
-        } else {
-          const reservedIds = new Set(dataset.presets.map((item) => item.presetId));
-          let customPresetId = validation.preset.presetId;
-          if (reservedIds.has(customPresetId)) customPresetId = `custom_${customPresetId}`;
-          const imported: PresetPayload = { ...validation.preset, presetId: customPresetId };
-          state.importedPreset = imported;
-          state.usingCustom = true;
-          state.presetId = imported.presetId;
-          state.patchCount = 0;
-          state.overApplied = false;
-          state.customRules = [];
-          state.nextCustomNumber = 1;
-          state.compileOutput = null;
-          state.nlText = '';
-          state.result = null;
-          state.importErrors = [];
-          state.importNotice = `已导入自定义规则集「${imported.name}」：${imported.variables.length} 个变量 / ${imported.initialRules.length + imported.patchSequenceForQED.length + 1} 条规则`;
-        }
-      } else if (action === 'add-patch') {
-        if (state.patchCount < preset.patchSequenceForQED.length) state.patchCount += 1;
-        invalidateResult();
-      } else if (action === 'toggle-over') {
-        state.overApplied = !state.overApplied;
-        invalidateResult();
-      } else if (action === 'reset-rules') {
-        state.patchCount = 0;
-        state.overApplied = false;
-        state.customRules = [];
-        state.nextCustomNumber = 1;
-        state.compileOutput = null;
-        state.nlText = '';
-        invalidateResult();
-      } else if (action === 'run') {
-        state.result = evaluatePreset(preset, currentRules(preset));
-      } else if (action === 'compile-nl') {
-        const input = document.getElementById('nl-input') as HTMLTextAreaElement | null;
-        state.nlText = input?.value ?? state.nlText;
-        const compiled = compileRulesLocal(state.nlText, preset.variables, {
-          ruleIdPrefix: 'N',
-          startRuleNumber: state.nextCustomNumber,
-        });
-        state.customRules = [...state.customRules, ...compiled.rules];
-        state.nextCustomNumber += compiled.rules.length;
-        state.compileOutput = {
-          provider: compiled.provider,
-          fallbackUsed: compiled.fallbackUsed,
-          rules: compiled.rules,
-          warnings: compiled.warnings,
+  private exposeDebugApi(): void {
+    const api = {
+      getState: () => ({
+        presetKey: this.presetKey, presetId: this.preset.presetId, presetName: this.preset.name,
+        sceneKind: detectSceneKind(this.preset), rules: this.rules, result: this.result,
+        musIds: this.result.musRuleIds, pressure: computePressure(this.result),
+        camera: this.board.getCamera().quaternion.toArray(),
+        theme: this.theme.currentMode,
+        xrayOpen: this.xray.isOpen,
+      }),
+      getRendererStats: () => this.board.getRendererStats(),
+      isRuleCardsSettled: () => this.ruleCards.isSettled(),
+      getChipDebug: () => this.board.getChipDebug(),
+      getRigDebug: () => this.board.getRigDebug(),
+      getDeleteScreenPoint: (ruleId: string) => {
+        const world = this.ruleCards.getDeleteButtonWorldPosition(ruleId);
+        if (!world) return null;
+        const camera = this.board.getCamera();
+        const projected = world.clone().project(camera);
+        const canvas = this.board.getCanvas();
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: rect.left + (projected.x * 0.5 + 0.5) * rect.width,
+          y: rect.top + (-projected.y * 0.5 + 0.5) * rect.height,
         };
-        invalidateResult();
-      } else if (action === 'clear-custom') {
-        state.customRules = [];
-        state.nextCustomNumber = 1;
-        state.compileOutput = null;
-        invalidateResult();
-      }
-
-      render();
-    });
-  });
-
-  const nlInput = document.getElementById('nl-input') as HTMLTextAreaElement | null;
-  if (nlInput) {
-    nlInput.addEventListener('input', () => {
-      state.nlText = nlInput.value;
-    });
+      },
+      getXRayData: () => this.diagnostics(),
+    };
+    (window as unknown as { __counterexampleLab?: typeof api }).__counterexampleLab = api;
   }
 
-  const importInput = document.getElementById('custom-json-input') as HTMLTextAreaElement | null;
-  if (importInput) {
-    importInput.addEventListener('input', () => {
-      state.importText = importInput.value;
-    });
-  }
-
-  const fileInput = document.getElementById('custom-file-input') as HTMLInputElement | null;
-  if (fileInput) {
-    fileInput.addEventListener('change', () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      void file.text().then((text) => {
-        state.importText = text;
-        state.importErrors = [];
-        state.importNotice = null;
-        render();
-      });
-    });
+  private dispose(): void {
+    this.clearTimer();
+    this.ruleCards.dispose();
+    this.board.dispose();
   }
 }
 
-render();
+new TribunalApp();
