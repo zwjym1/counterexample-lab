@@ -19,6 +19,8 @@ import type {
 } from '../types/counterexample';
 import { SoundEngine } from '../utils/sound';
 import { cases, computePressure, demand } from '../utils/verdictCopy';
+import { getCustomCheckupBase } from './casePresets';
+import { RULE_SCENARIOS, type RuleDsl } from './ruleBlocks';
 import './styles.css';
 
 const dataset = datasetJson as PresetDataset;
@@ -115,11 +117,12 @@ class TribunalApp {
 
     this.hud = new FloatingHud(hudLayer, {
       tear: id => this.handleDeleteRule(id),
-      move: step => {
-        if (!step) return this.activate(this.presetKey, this.preset);
-        const index = builtinKeys.findIndex(key => key === this.presetKey);
-        const key = builtinKeys[(Math.max(index, 0) + step + builtinKeys.length) % builtinKeys.length];
-        this.activate(key, getBuiltinPreset(key));
+      move: (step, custom) => {
+        if (!step && custom === undefined) return this.activate(this.presetKey, this.preset);
+        const index = RULE_SCENARIOS.indexOf(detectSceneKind(this.preset));
+        const next = (index + step + builtinKeys.length) % builtinKeys.length;
+        if (custom ?? (this.presetKey === 'custom' && this.preset.presetId.startsWith('custom_checkup_'))) this.activate('custom', getCustomCheckupBase(RULE_SCENARIOS[next]));
+        else this.activate(builtinKeys[next], getBuiltinPreset(builtinKeys[next]));
       },
       play: id => {
         const card = this.available().find(rule => rule.ruleId === id);
@@ -127,7 +130,7 @@ class TribunalApp {
         this.rules.push(card);
         this.present('play');
       },
-      write: text => this.write(text),
+      write: (dsl, clause) => this.write(dsl, clause),
       importCase: text => this.importCase(text),
       xray: () => this.toggle(),
       sound: () => {
@@ -220,9 +223,15 @@ class TribunalApp {
     this.present('tear');
   }
 
-  private write(text: string) {
+  private write(dsl: RuleDsl, clause?: string) {
     const occupied = new Set([...this.rules, ...this.preset.patchSequenceForQED, this.preset.overConstraintForUNSAT].map(r => r.ruleId));
-    const compiled = compileRulesLocal(text.trim(), this.preset.variables, { ruleIdPrefix: 'N', startRuleNumber: this.nextNumber });
+    const compiled = typeof dsl === 'string'
+      ? compileRulesLocal(dsl.trim(), this.preset.variables, { ruleIdPrefix: 'N', startRuleNumber: this.nextNumber })
+      : { rules: [dsl], warnings: [] };
+    if (compiled.rules.some(rule => rule.scope.some(id => !this.preset.variables.some(v => v.varId === id)))) {
+      this.hud.reject('这条积木与导入案卷的变量不匹配，请换一条规矩。');
+      return false;
+    }
     if (!compiled.rules.length || compiled.warnings.length) {
       this.hud.reject('未能编译，规矩未变。' + compiled.warnings.join('；'));
       this.sound.softError();
@@ -230,7 +239,7 @@ class TribunalApp {
     }
     for (const rule of compiled.rules) {
       while (occupied.has('N' + this.nextNumber)) this.nextNumber++;
-      this.rules.push({ ...rule, ruleId: 'N' + this.nextNumber++ });
+      this.rules.push({ ...rule, description: clause ?? rule.description, ruleId: 'N' + this.nextNumber++ });
     }
     this.present('play');
     return true;

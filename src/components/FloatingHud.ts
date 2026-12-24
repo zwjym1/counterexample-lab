@@ -1,4 +1,5 @@
 import type { SceneKind } from '../scene/scenarioConfig';
+import { defaultBlockValues, getRuleBlock, listRuleBlocks, type RuleDsl } from '../ui/ruleBlocks';
 import type { CounterexampleEvalResult } from '../types/counterexample';
 import { computePressure, describeVerdict } from '../utils/verdictCopy';
 
@@ -12,15 +13,19 @@ interface CaseStatus {
 }
 interface Actions {
   tear: (id: string) => void;
-  move: (step: number) => void;
+  move: (step: number, custom?: boolean) => void;
   play: (id: string) => void;
-  write: (text: string) => boolean;
+  write: (dsl: RuleDsl, clause?: string) => boolean;
   importCase: (text: string) => void;
   sound: () => void;
   xray: () => void;
 }
 
-const examples = { schedule: '每人最多值班 2 次', scholarship: '零处分', credits: '核心课至少 12 学分' };
+const examples = {
+  schedule: ['每人最多值班 2 次', '禁止连续值班'],
+  scholarship: ['零处分', '绩点必须不低于 3.5'],
+  credits: ['核心课学分至少 12 学分', '实验课学分至少 4 学分'],
+};
 
 export class FloatingHud {
   private readonly root = document.createElement('div');
@@ -33,6 +38,7 @@ export class FloatingHud {
     this.root.innerHTML = `
       <section class="case-panel">
         <div class="court-brand"><svg viewBox="0 0 40 32" aria-hidden="true" width="30" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20 2v26M10 29h20M3 9l17-4 17 4M8 8L2 20h12ZM32 8l-6 12h12Z"/><path fill="currentColor" d="M2 20q6 8 12 0M26 20q6 8 12 0"/></svg>规则法庭<button id="retry" title="清空本局出牌，重新开庭">重新开庭</button></div>
+        <div class="modes"><button id="cases">翻车案卷</button><button id="checkup">自定义体检</button></div>
         <nav><button id="prev" aria-label="上一案卷">‹</button><strong id="preset-label"></strong><button id="next" aria-label="下一案卷">›</button></nav>
         <div class="case-progress" role="list" aria-label="三案进度"><i role="listitem"></i><i role="listitem"></i><i role="listitem"></i></div>
         <div id="meter">离谱指数 <b id="pressure-value"></b><span><i></i></span><small id="closed" hidden>已结案</small></div>
@@ -40,18 +46,25 @@ export class FloatingHud {
       <section id="verdict-banner" aria-live="polite"><strong class="verdict-headline"></strong><div class="verdict-detail"></div></section>
       <nav class="tools">
         <button id="xray-toggle">X-Ray 透视 <kbd>T</kbd></button>
-        <button id="import-open">导入自定义案卷</button><button id="sound-toggle"></button>
+        <button id="import-open" title="导入自定义案卷">导入</button><button id="sound-toggle"></button>
       </nav>
-      <button id="stamp" hidden>结案！规则自洽<small>继续下一案卷 →</small></button>
+      <section id="settlement" hidden>
+        <button id="stamp">结案！规则自洽<small>继续下一案卷 →</small></button>
+      </section>
       <section id="tear-list" aria-label="选择撕掉的规矩" hidden></section>
       <section class="hand" aria-label="手牌区">
         <div id="patch-chips"></div>
-        <button class="card blank" id="write"><small>手写牌</small>自己写一条规矩…</button>
-        <form id="nl-form" class="card blank" hidden autocomplete="off">
-          <label for="nl-input">写好按回车出牌</label><button type="button" id="cancel" aria-label="收起手写牌">×</button>
-          <input id="nl-input" type="text"><button id="nl-submit">拍出</button>
-          <output id="compile-feedback" role="alert"></output>
+        <button class="card blank" id="write"><small>积木 / 手写</small>＋ 加一条规矩</button>
+      </section>
+      <section id="composer" hidden aria-label="加一条规矩">
+        <header role="tablist"><button role="tab" id="blocks-tab">规矩积木</button><button role="tab" id="text-tab">一句话手写</button>
+          <button id="cancel" aria-label="收起">×</button></header>
+        <form id="blocks-form"><select id="block-kind" aria-label="选择规矩积木"></select>
+          <div id="block-slots"></div><button id="block-submit">拍上桌</button></form>
+        <form id="nl-form" hidden autocomplete="off">
+          <input id="nl-input" type="text" aria-label="手写规矩" required><div id="examples"></div><button id="nl-submit">拍上桌</button>
         </form>
+        <output id="compile-feedback" role="alert"></output>
       </section>
       <div class="modal-backdrop" id="import-modal" inert>
         <section class="import-modal" role="dialog" aria-modal="true" aria-label="导入自定义案卷">
@@ -80,11 +93,36 @@ export class FloatingHud {
       this.fly(card.getBoundingClientRect(), card.innerText);
       actions.play(card.dataset.id!);
     };
+    this.get('#cases').onclick = () => actions.move(0, false);
+    this.get('#checkup').onclick = () => actions.move(0, true);
     const input = this.get<HTMLInputElement>('#nl-input');
+    const picker = this.get<HTMLSelectElement>('#block-kind');
+    const slots = this.get('#block-slots');
+    const switchTab = (blocks: boolean) => {
+      this.reject('');
+      this.get('#blocks-tab').setAttribute('aria-selected', String(blocks));
+      this.get('#text-tab').setAttribute('aria-selected', String(!blocks));
+      this.get('#blocks-form').hidden = !blocks;
+      this.get('#nl-form').hidden = blocks;
+      (blocks ? picker : input).focus();
+    };
+    this.get('#blocks-tab').onclick = () => switchTab(true);
+    this.get('#text-tab').onclick = () => switchTab(false);
     this.get('#write').onclick = () => {
-      this.get('#write').hidden = true;
-      this.get('#nl-form').hidden = false;
-      input.focus();
+      this.get('#composer').hidden = false;
+      switchTab(true);
+    };
+    picker.onchange = () => this.renderSlots(picker.value);
+    this.get('#blocks-form').onsubmit = e => {
+      e.preventDefault();
+      const block = getRuleBlock(picker.value)!;
+      const values = defaultBlockValues(block);
+      slots.querySelectorAll('select').forEach(el => {
+        values[el.name] = typeof values[el.name] === 'number' ? Number(el.value) : el.value;
+      });
+      const text = block.toPlainClause(values);
+      const box = slots.getBoundingClientRect();
+      if (actions.write(block.toDsl(values), text)) this.fly(box, text);
     };
     this.get('#cancel').onclick = () => this.clearNl();
     this.get('#nl-form').onsubmit = e => {
@@ -112,6 +150,28 @@ export class FloatingHud {
       area.value = await file.text();
       this.get('#import-feedback').replaceChildren();
     };
+  }
+
+  private renderSlots(id: string) {
+    this.reject('');
+    this.get('#block-slots').replaceChildren(...getRuleBlock(id)!.segments.map(segment => {
+      if (typeof segment === 'string') return segment;
+      const select = document.createElement('select');
+      select.name = segment.key;
+      select.setAttribute('aria-label', segment.key);
+      if (segment.type === 'select') {
+        for (const item of segment.options) select.add(new Option(item.label, item.value));
+      } else {
+        const step = segment.step ?? 1;
+        const count = Math.round((segment.max - segment.min) / step);
+        for (let i = 0; i <= count; i++) {
+          const value = String(Number((segment.min + i * step).toFixed(2)));
+          select.add(new Option(value, value));
+        }
+      }
+      select.value = String(segment.default);
+      return select;
+    }));
   }
 
   private fly(rect: DOMRect, text: string) {
@@ -143,7 +203,9 @@ export class FloatingHud {
     });
     this.get('#closed').hidden = !active?.closed;
     this.get('#closed').textContent = stamp ? '已结案' : '曾结案';
-    this.get('#stamp').hidden = !stamp;
+    this.get('#cases').setAttribute('aria-pressed', String(!custom));
+    this.get('#checkup').setAttribute('aria-pressed', String(custom));
+    this.get('#settlement').hidden = !stamp;
     const pressure = computePressure(result);
     this.get('#meter').dataset.tone = pressure.tone;
     this.get('#pressure-value').textContent = pressure.valueText;
@@ -154,7 +216,18 @@ export class FloatingHud {
     this.get('.verdict-headline').textContent = copy.headline;
     this.get('.verdict-detail').textContent = copy.detail;
     banner.animate([{ transform: 'translate(-50%, -110%)' }, { transform: 'translate(-50%, 0)' }], { duration: 270 });
-    this.get<HTMLInputElement>('#nl-input').placeholder = `例：${examples[kind]}`;
+    const input = this.get<HTMLInputElement>('#nl-input');
+    input.placeholder = `例：${examples[kind][0]}`;
+    this.get('#examples').replaceChildren(...examples[kind].map(text => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = text;
+      button.onclick = () => { input.value = text; this.reject(''); input.focus(); };
+      return button;
+    }));
+    const blocks = listRuleBlocks(kind);
+    this.get('#block-kind').replaceChildren(...blocks.map(block => new Option(block.title, block.id)));
+    this.renderSlots(blocks[0].id);
     const tearList = this.get('#tear-list');
     tearList.hidden = !status.conflictCards.length;
     tearList.replaceChildren(...status.conflictCards.map(({ id, label }) => {
@@ -185,11 +258,12 @@ export class FloatingHud {
   clearNl() {
     this.get<HTMLInputElement>('#nl-input').value = '';
     this.reject('');
-    this.get('#nl-form').hidden = true;
-    this.get('#write').hidden = false;
+    this.get('#composer').hidden = true;
   }
   setSound(enabled: boolean) { this.get('#sound-toggle').textContent = `音效：${enabled ? '开' : '关'}`; }
   setTheme(blue: boolean) {
+    this.clearNl();
+    this.root.inert = blue;
     this.root.classList.toggle('is-blueprint', blue);
     this.get('#xray-toggle').setAttribute('aria-pressed', String(blue));
   }
