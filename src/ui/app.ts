@@ -18,8 +18,9 @@ import type {
   RuleOperator,
 } from '../types/counterexample';
 import { SoundEngine } from '../utils/sound';
-import { cases, computePressure, demand } from '../utils/verdictCopy';
+import { cases, computePressure, demand, isCaseSafe } from '../utils/verdictCopy';
 import { getCustomCheckupBase } from './casePresets';
+import { exportPolicyMarkdown } from './policyExporter';
 import { RULE_SCENARIOS, type RuleDsl } from './ruleBlocks';
 import './styles.css';
 
@@ -124,6 +125,11 @@ class TribunalApp {
         if (custom ?? (this.presetKey === 'custom' && this.preset.presetId.startsWith('custom_checkup_'))) this.activate('custom', getCustomCheckupBase(RULE_SCENARIOS[next]));
         else this.activate(builtinKeys[next], getBuiltinPreset(builtinKeys[next]));
       },
+      policy: () => exportPolicyMarkdown({
+        scenarioName: this.preset.name, activeRules: this.rules,
+        absurdityScore: this.result.absurdityScore, absurdityThreshold: this.result.absurdityThreshold,
+        verdict: this.result.verdict,
+      }),
       play: id => {
         const card = this.available().find(rule => rule.ruleId === id);
         if (!card) return;
@@ -186,8 +192,8 @@ class TribunalApp {
     const kind = detectSceneKind(preset);
     const result = this.result = evaluatePreset(preset, this.rules);
     const conflict = result.verdict === 'UNSAT_CONFLICT';
-    const solved = result.verdict === 'QED_VERIFIED';
-    this.board.applyJudgement({ preset, kind, verdict: result.verdict,
+    const stamp = isCaseSafe(result);
+    this.board.applyJudgement({ preset, kind, verdict: stamp ? 'QED_VERIFIED' : result.verdict,
       assignment: result.counterexample ?? result.legalSolution ?? null,
       mode: conflict ? 'clear' : action === 'open' ? 'slam' : 'spring',
     });
@@ -195,10 +201,9 @@ class TribunalApp {
     this.syncCards(action === 'play');
     if (action === 'play' && conflict) this.sound.cardSlam();
     const resolved = action === 'tear' && !conflict;
-    const stamp = solved && (resolved || this.closed.has(this.presetKey));
     const custom = this.presetKey === 'custom';
-    if (resolved && solved && !custom) this.closed.add(this.presetKey);
-    const title = custom ? '自定义 · ' + preset.name : this.presetKey === 'stress20' ? '排班特案 · 20 条规矩' : cases[kind];
+    if (stamp && !custom) this.closed.add(this.presetKey);
+    const title = custom ? preset.name : this.presetKey === 'stress20' ? '排班特案 · 20 条规矩' : cases[kind];
     this.hud.render(title, kind, result, this.available().map(rule => ({
       id: rule.ruleId, label: this.caption(rule), strict: rule === preset.overConstraintForUNSAT,
     })), {
@@ -211,7 +216,7 @@ class TribunalApp {
     if (conflict) this.board.triggerShake(0.11, 0.32);
     else this.timer = window.setTimeout(() => {
       this.timer = null;
-      if (solved || stamp) this.sound.settleChime();
+      if (stamp) this.sound.settleChime();
       else this.sound.comedicThud();
     }, 550);
   }
@@ -327,6 +332,7 @@ class TribunalApp {
   }
   private bindKeyboard(): void {
     window.addEventListener('keydown', (event) => {
+      if (this.hud.viewingPolicy) return;
       const target = event.target as HTMLElement | null;
       const typing =
         target &&

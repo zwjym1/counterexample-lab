@@ -13,12 +13,17 @@ export function demand(rule: CompiledRule, kind: SceneKind, custom: boolean) {
   return (!custom && demands[kind][index]) || rule.description.replace(/^(补丁|过度约束)\s*\d*[:：]\s*/, '');
 }
 
+export function isCaseSafe(result: CounterexampleEvalResult): boolean {
+  return result.satisfiable && (result.legalSolution ?? result.counterexample) !== null && result.absurdityScore !== null &&
+    result.absurdityScore <= result.absurdityThreshold;
+}
+
 export function computePressure(result: CounterexampleEvalResult) {
   const score = result.absurdityScore;
   if (score == null) return { value: 0, valueText: '— / 100', tone: 'danger' };
   const level = Math.min(100, Math.max(0, score));
   return { value: level / 100, valueText: `${level} / 100`,
-    tone: result.verdict === 'QED_VERIFIED' ? 'safe' : level >= 60 ? 'danger' : 'warn' };
+    tone: isCaseSafe(result) ? 'safe' : level >= 60 ? 'danger' : 'warn' };
 }
 
 export function describeVerdict(result: CounterexampleEvalResult, canRaise: boolean, stamp = false, resolved = false) {
@@ -27,7 +32,7 @@ export function describeVerdict(result: CounterexampleEvalResult, canRaise: bool
     return { tone: 'conflict', headline: count ? `${count} 条规矩打起来了！` : '基础规矩互相矛盾！',
       detail: count ? '点掉任意一张红牌，解开死局' : '请修改案卷里的固定规矩' };
   }
-  if (result.verdict === 'QED_VERIFIED') {
+  if (isCaseSafe(result)) {
     return { tone: 'success', headline: '漏洞已堵住！', detail: stamp ? '规矩不再打架，点击印章继续' : canRaise ? '还能再加码吗？试试打出红牌' : '所有规矩都能同时满足' };
   }
   const level = Math.round(computePressure(result).value * 100);

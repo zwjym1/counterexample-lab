@@ -16,6 +16,7 @@ interface Actions {
   move: (step: number, custom?: boolean) => void;
   play: (id: string) => void;
   write: (dsl: RuleDsl, clause?: string) => boolean;
+  policy: () => string;
   importCase: (text: string) => void;
   sound: () => void;
   xray: () => void;
@@ -46,11 +47,19 @@ export class FloatingHud {
       <section id="verdict-banner" aria-live="polite"><strong class="verdict-headline"></strong><div class="verdict-detail"></div></section>
       <nav class="tools">
         <button id="xray-toggle">X-Ray 透视 <kbd>T</kbd></button>
+        <button id="policy-open">查看/复制规章</button>
         <button id="import-open" title="导入自定义案卷">导入</button><button id="sound-toggle"></button>
       </nav>
       <section id="settlement" hidden>
         <button id="stamp">结案！规则自洽<small>继续下一案卷 →</small></button>
+        <button id="stamp-policy">查看/复制规章</button>
       </section>
+      <dialog id="policy" aria-labelledby="policy-title">
+        <header><strong id="policy-title">防杠精规章</strong><button id="policy-close" aria-label="关闭规章">×</button></header>
+        <pre id="policy-text"></pre>
+        <footer><button id="policy-prev">上一页</button><span id="policy-page"></span><button id="policy-next">下一页</button>
+          <span role="status" id="copy-status"></span><button id="copy-policy">一键复制</button></footer>
+      </dialog>
       <section id="tear-list" aria-label="选择撕掉的规矩" hidden></section>
       <section class="hand" aria-label="手牌区">
         <div id="patch-chips"></div>
@@ -124,6 +133,12 @@ export class FloatingHud {
       const box = slots.getBoundingClientRect();
       if (actions.write(block.toDsl(values), text)) this.fly(box, text);
     };
+    const policy = this.get<HTMLDialogElement>('#policy');
+    this.get('#policy-open').onclick = this.get('#stamp-policy').onclick = () => {
+      this.clearNl();
+      this.showPolicy(actions.policy());
+    };
+    this.get('#policy-close').onclick = () => policy.close();
     this.get('#cancel').onclick = () => this.clearNl();
     this.get('#nl-form').onsubmit = e => {
       e.preventDefault();
@@ -172,6 +187,37 @@ export class FloatingHud {
       select.value = String(segment.default);
       return select;
     }));
+  }
+
+  private showPolicy(text: string) {
+    const dialog = this.get<HTMLDialogElement>('#policy');
+    const prev = this.get<HTMLButtonElement>('#policy-prev');
+    const next = this.get<HTMLButtonElement>('#policy-next');
+    const status = this.get('#copy-status');
+    const lines = text.split('\n');
+    const pages = Math.ceil(lines.length / 12);
+    let page = 0;
+    const show = (index: number) => {
+      page = index;
+      this.get('#policy-text').textContent = lines.slice(index * 12, index * 12 + 12).join('\n');
+      prev.hidden = next.hidden = pages === 1;
+      prev.disabled = !index;
+      next.disabled = index === pages - 1;
+      this.get('#policy-page').textContent = pages > 1 ? `${index + 1} / ${pages}` : '';
+    };
+    prev.onclick = () => show(page - 1);
+    next.onclick = () => show(page + 1);
+    status.textContent = '';
+    this.get('#copy-policy').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        status.textContent = '已复制到剪贴板';
+      } catch {
+        status.textContent = '无法访问剪贴板，请手动复制';
+      }
+    };
+    show(0);
+    dialog.showModal();
   }
 
   private fly(rect: DOMRect, text: string) {
@@ -267,6 +313,7 @@ export class FloatingHud {
     this.root.classList.toggle('is-blueprint', blue);
     this.get('#xray-toggle').setAttribute('aria-pressed', String(blue));
   }
+  get viewingPolicy() { return this.get<HTMLDialogElement>('#policy').open; }
   get importing() { return !this.get('#import-modal').inert; }
   closeImportModal() {
     const modal = this.get('#import-modal');
