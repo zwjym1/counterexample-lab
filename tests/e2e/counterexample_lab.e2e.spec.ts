@@ -6,7 +6,8 @@ declare global {
     __counterexampleLab: {
       getState(): { result: CounterexampleEvalResult; presetKey: string; camera: number[]; rules: {ruleId: string; operator: string}[] };
       getRendererStats(): { geometries: number; textures: number; programs: number };
-      getChipDebug(): { visible: boolean; pos: number[]; target: number[] }[];
+      getChipDebug(): { visible: boolean; pos: number[]; target: number[]; endTime: number }[];
+      getRigDebug(): { wireframe: boolean; blend: number };
       isRuleCardsSettled(): boolean;
       getDeleteScreenPoint(id: string): { x: number; y: number };
     };
@@ -54,6 +55,9 @@ test('开局自动落位，指数和棋子诉求来自真实分配', async ({ pa
   expect(Object.values((await state(page)).result.counterexample!)).toEqual(Array(5).fill('Bob'));
   const chips = await page.evaluate(() => window.__counterexampleLab.getChipDebug().filter(c => c.visible));
   expect(new Set(chips.map(c => c.pos[0])).size).toBe(5);
+  const end = Math.max(...chips.map(c => c.endTime));
+  expect(end).toBeLessThanOrEqual(.6);
+  console.log(`自动落位：${chips.length} 枚，末枚动画终点 ${end.toFixed(3)}s`);
   expect(await page.locator('body').innerText()).not.toMatch(/QED|MUS|AST|CSP|荒谬度/);
 });
 
@@ -120,13 +124,81 @@ test('重新开庭与底部撕牌：解开死局不等于结案', async ({ page 
   await expect(page.locator('#stamp')).toBeHidden();
 });
 
+async function assertFits(page: Page, selector: string) {
+  const targets = page.locator(selector);
+  await targets.evaluateAll(elements => Promise.all(elements.flatMap(el => el.getAnimations().map(a => a.finished.then(() => true)))));
+  const overflow = await targets.evaluateAll(elements => elements.flatMap(el => {
+    const r = el.getBoundingClientRect();
+    const fits = r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+      el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1;
+    return fits ? [] : [`${el.id || el.className}: ${el.scrollWidth}×${el.scrollHeight} / ${el.clientWidth}×${el.clientHeight}`];
+  }));
+  expect(overflow).toEqual([]);
+}
+
+test('积木拍牌直接结案，复制真实规章，死锁后一击删掉 3D 红牌', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.click('#policy-open');
+  await expect(page.locator('#policy-text')).toContainText('仍有漏洞');
+  await page.click('#policy-close');
+  for (const [name, value] of [['max_load','2'], ['min_load','1'], ['no_consecutive','']]) {
+    await page.click('#write');
+    await expect(page.locator('#blocks-tab')).toHaveAttribute('aria-selected','true');
+    await page.selectOption('#block-kind', `schedule.${name}`);
+    if (value) await page.selectOption('#block-slots select', value);
+    await assertFits(page, '#composer');
+    await page.click('#block-submit');
+    await expect(page.locator('#composer')).toBeHidden();
+    expect((await state(page)).result.satisfiable).toBe(true);
+  }
+  const { result, rules } = await state(page);
+  expect(rules.slice(3).map(r => r.operator)).toEqual(['max_load_lte','min_load_gte','no_consecutive']);
+  expect(result.absurdityScore).toBe(10);
+  expect(result.absurdityScore!).toBeLessThan(result.absurdityThreshold);
+  await expect(page.locator('#pressure-value')).toHaveText('10 / 100');
+  await expect(page.locator('#stamp')).toBeVisible();
+  await page.click('#stamp-policy');
+  const policy = await page.locator('#policy-text').innerText();
+  expect(policy).toContain('不得超过 2 次');
+  expect(policy).toContain('10/100');
+  await assertFits(page, '#policy');
+  await page.click('#copy-policy');
+  await expect(page.locator('#copy-status')).toContainText('已复制');
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clipboard.replace(/\r\n/g, '\n')).toBe(policy);
+  await page.click('#policy-close');
+  await page.click('[data-over]');
+  await expect(page.locator('#stamp')).toBeHidden();
+  expect((await state(page)).result.verdict).toBe('UNSAT_CONFLICT');
+  await tear(page, 'R7');
+  console.log('70 → 10/100，直接结案，剪贴板全文匹配，3D R7 删除后合法且相机未转动');
+});
+
+test('双轨切换及自定义体检的三场景底座', async ({ page }) => {
+  await page.click('#checkup');
+  for (const kind of ['schedule','scholarship','credits']) {
+    expect((await state(page)).rules).toHaveLength(1);
+    await page.click('#write');
+    await expect(page.locator('#block-kind')).toHaveValue(new RegExp(`^${kind}\\.`));
+    await page.click('#cancel');
+    await page.click('#next');
+  }
+  await page.click('#cases');
+  expect((await state(page)).presetKey).toBe('preset_1');
+});
+
 test('手写牌回车提交，非法句子保留原规矩', async ({ page }) => {
   await page.click('#write');
+  await page.click('#text-tab');
+  await expect(page.locator('#examples button')).toHaveCount(2);
+  await page.locator('#examples button').first().click();
+  await expect(page.locator('#nl-input')).toHaveValue('每人最多值班 2 次');
   await page.fill('#nl-input','每人最多值班 2 次；禁止连续值班');
   await page.press('#nl-input','Enter');
   const before = await state(page);
   expect(before.rules.slice(3).map(r => r.operator)).toEqual(['max_load_lte','no_consecutive']);
   await page.click('#write');
+  await page.click('#text-tab');
   await page.fill('#nl-input','今天天气不错');
   await page.press('#nl-input','Enter');
   await expect(page.locator('#compile-feedback')).toContainText('未能编译');
@@ -137,16 +209,34 @@ test('透视：开局 381 点、15 算子、20 条规则和删除树', async ({ 
   await page.keyboard.press('t');
   await expect(page.locator('.xray-op')).toHaveCount(15);
   await expect(page.locator('.xray-rule')).toHaveCount(3);
-  await page.click('[data-xray-tab=objective]');
+  const overlay = page.locator('.xray-overlay');
+  await expect(overlay).toBeVisible();
+  expect(await overlay.boundingBox()).toEqual({x:0, y:0, ...page.viewportSize()!});
+  await page.waitForFunction(() => window.__counterexampleLab.getRigDebug().blend === 1);
+  expect(await page.evaluate(() => window.__counterexampleLab.getRigDebug().wireframe)).toBe(true);
   await expect(page.locator('.xray-chart circle')).toHaveCount(381);
   await expect(page.locator('.xray-chart')).toBeVisible();
   await page.click('#stress');
-  await page.click('[data-xray-tab=ast]');
-  await expect(page.locator('.xray-rule .xray-tree')).toHaveCount(20);
-  await page.click('[data-xray-tab=mus]');
+  await expect(page.locator('.xray-rule')).toHaveCount(20);
+  await page.locator('.xray-rule').last().click();
+  await expect(page.locator('.expression')).toContainText('R20');
+  await expect(page.locator('.xray-tree')).toContainText('Nobody');
+  await expect(page.locator('.xray-chart circle')).toHaveCount(381);
+  await expect(page.locator('.objective')).toContainText('当前 0 可行解');
+  await expect(page.locator('.xray-op')).toHaveCount(15);
+  await assertFits(page, '.xray-grid section, .xray-rule, .xray-op, .xray-mus-step, .xray-chart');
   await expect(page.locator('.xray-mus-step')).toHaveCount(20);
   await expect(page.locator('.xray-kernel-flag')).toContainText('与内核 extractMUS 一致');
+  await page.keyboard.press('t');
+  await expect(overlay).toBeHidden();
+  await page.waitForFunction(() => window.__counterexampleLab.getRigDebug().blend === 0);
+  expect(await page.evaluate(() => window.__counterexampleLab.getRigDebug().wireframe)).toBe(false);
   await page.click('#xray-toggle');
+  await page.keyboard.press('Escape');
+  await expect(overlay).toBeHidden();
+  await page.click('#xray-toggle');
+  await page.click('[data-xray-close]');
+  await expect(overlay).toBeHidden();
   await tear(page, 'R7');
   expect((await state(page)).rules).toHaveLength(19);
 });
@@ -161,13 +251,16 @@ test('四轮三案切换，各场景几何体、贴图和程序计数恒定', as
       const stats = await page.evaluate(() => window.__counterexampleLab.getRendererStats());
       if (!round) baseline.set(key, stats);
       expect(stats).toEqual(baseline.get(key));
+      expect(Object.values(stats).every(v => v > 0)).toBe(true);
     }
   }
+  console.log('WebGL ×4 轮恒定', JSON.stringify(Object.fromEntries(baseline)));
 });
 
 test('画布铺满，三案及透视没有页面滚动', async ({ page }) => {
   for (const selector of ['#next','#next','#next','#xray-toggle']) {
     await page.click(selector);
+    if (selector === '#next') await assertFits(page, '.case-panel, .tools, .hand button, #verdict-banner');
     const size = page.viewportSize()!;
     expect(await page.locator('.tribunal-canvas').boundingBox()).toEqual({ x:0,y:0,...size });
     expect(await page.evaluate(() => ({ width:document.documentElement.scrollWidth, height:document.documentElement.scrollHeight }))).toEqual(size);
