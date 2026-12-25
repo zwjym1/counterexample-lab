@@ -87,7 +87,7 @@ test.describe("自定义规则集导入验收", () => {
     await waitVerdict(page, "COUNTEREXAMPLE_FOUND");
     state = await getState(page);
     expect(state.result?.absurdityScore).toBe(60);
-    await expect(page.locator("#verdict-banner")).toContainText("离谱指数 60 / 100");
+    await expect(page.locator("#pressure-value")).toHaveText("60");
 
     // 阶段②：叠加 P1-P3 补丁后 QED
     for (const ruleId of ["P1", "P2", "P3"]) {

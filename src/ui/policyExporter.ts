@@ -1,3 +1,4 @@
+import { isCaseSafe } from '../utils/verdictCopy';
 import type {
   CompiledRule,
   LabVerdict,
@@ -88,11 +89,6 @@ export function toPlainRuleText(description: string): string {
     .trim();
 }
 
-function clampScore(score: number | null): number {
-  if (score === null || !Number.isFinite(score)) return 0;
-  return Math.min(100, Math.max(0, Math.round(score)));
-}
-
 function collectIds(source: Iterable<string> | undefined): Set<string> {
   return new Set(source ?? []);
 }
@@ -176,11 +172,14 @@ export class PolicyExporter implements PolicyExportDocument {
       }
     }
     lines.push('');
-    const score = `当前离谱指数 ${clampScore(this.absurdityScore)}/100`;
-    if (this.verdict === 'UNSAT_CONFLICT') lines.push('规章草案：存在逻辑冲突，暂无合法解。');
-    else if (this.absurdityScore !== null && this.absurdityScore > this.absurdityThreshold)
-      lines.push(`规章草案：${score}，超过安全线 ${this.absurdityThreshold}，仍有漏洞。`);
-    else lines.push(`已通过 Counterexample Lab 反例压测，${score}，无逻辑冲突。`);
+    if (this.verdict === 'UNSAT_CONFLICT') lines.push('规章草案：存在逻辑冲突，暂无合法解，无法评分。');
+    else {
+      const score = `原始风险分 ${this.absurdityScore ?? '—'}，反例阈值 ${this.absurdityThreshold}（含）`;
+      if (isCaseSafe(this)) lines.push(`已通过 Counterexample Lab 反例压测，${score}，无逻辑冲突。`);
+      else if (this.verdict === 'COUNTEREXAMPLE_FOUND') lines.push(`规章草案：${score}，仍有漏洞。`);
+      else lines.push(`规章草案：${score}，未确认通过验证。`);
+      lines.push('评分仅适用于本案模型，不是概率，不能跨案比较。');
+    }
     return lines.join('\n');
   }
 }

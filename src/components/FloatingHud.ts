@@ -1,13 +1,14 @@
 import type { SceneKind } from '../scene/scenarioConfig';
 import { defaultBlockValues, getRuleBlock, listRuleBlocks, type RuleDsl } from '../ui/ruleBlocks';
 import type { CounterexampleEvalResult } from '../types/counterexample';
-import { computePressure, describeVerdict } from '../utils/verdictCopy';
+import { computePressure, describeVerdict, RISK_METRIC_NOTE } from '../utils/verdictCopy';
 
 interface HandCard { id: string; label: string; strict: boolean }
 interface CaseStatus {
   progress: { current: boolean; closed: boolean }[];
   stamp: boolean;
-  resolved: boolean;
+  rechecked: boolean;
+  reason: string;
   conflictCards: { id: string; label: string }[];
   custom: boolean;
 }
@@ -19,6 +20,7 @@ interface Actions {
   policy: () => string;
   importCase: (text: string) => void;
   sound: () => void;
+  music: () => void;
   xray: () => void;
   tour: () => void;
   demo: () => void;
@@ -32,6 +34,8 @@ const examples = {
 
 export class FloatingHud {
   private readonly root = document.createElement('div');
+  private tearPhase: 'idle' | 'rising' | 'bursting' | 'ready' = 'idle';
+  private feedbackTimer: number | null = null;
   private get<T extends HTMLElement = HTMLElement>(selector: string): T {
     return this.root.querySelector<T>(selector)!;
   }
@@ -41,10 +45,12 @@ export class FloatingHud {
     this.root.innerHTML = `
       <section class="case-panel">
         <div class="court-brand"><svg viewBox="0 0 40 32" aria-hidden="true" width="30" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M20 2v26M10 29h20M3 9l17-4 17 4M8 8L2 20h12ZM32 8l-6 12h12Z"/><path fill="currentColor" d="M2 20q6 8 12 0M26 20q6 8 12 0"/></svg>规则法庭<button id="retry" title="清空本局出牌，重新开庭">重新开庭</button></div>
+        <div class="purpose">输入制度规则 → 找最坏合规反例 → 修订与导出</div>
         <div class="modes"><button id="cases">翻车案卷</button><button id="checkup">自定义体检</button></div>
         <nav><button id="prev" aria-label="上一案卷">‹</button><strong id="preset-label"></strong><button id="next" aria-label="下一案卷">›</button></nav>
         <div class="case-progress" role="list" aria-label="三案进度"><i role="listitem"></i><i role="listitem"></i><i role="listitem"></i></div>
-        <div id="meter">离谱指数 <b id="pressure-value"></b><span><i></i></span><small id="closed" hidden>已结案</small></div>
+        <div id="meter">原始风险分 <b id="pressure-value"></b><span>反例阈值 ≥ <strong id="threshold"></strong></span><small id="closed" hidden>已结案</small></div>
+        <div id="score-reason"></div><div class="model-note" title="${RISK_METRIC_NOTE}">${RISK_METRIC_NOTE}</div>
       </section>
       <section id="verdict-banner" aria-live="polite"><strong class="verdict-headline"></strong><div class="verdict-detail"></div></section>
       <nav class="tools">
@@ -52,12 +58,13 @@ export class FloatingHud {
         <button id="policy-open">查看/复制规章</button>
         <button id="import-open" title="导入自定义案卷">导入</button><button id="sound-toggle"></button>
       </nav>
-      <nav class="tour-tools" aria-label="上手引导">
+      <nav class="tour-tools" aria-label="配乐和上手引导">
+        <button id="music-toggle" title="背景音乐"></button>
         <button id="tour-help" title="重放上手引导" aria-label="重放上手引导">?</button>
         <button id="tour-demo" title="自动演示三步引导">看演示</button>
       </nav>
       <section id="settlement" hidden>
-        <button id="stamp">结案！规则自洽<small>继续下一案卷 →</small></button>
+        <button id="stamp">结案！本案目标下无反例<small>规则自洽 · 继续下一案卷 →</small></button>
         <button id="stamp-policy">查看/复制规章</button>
       </section>
       <dialog id="policy" aria-labelledby="policy-title">
@@ -66,6 +73,7 @@ export class FloatingHud {
         <footer><button id="policy-prev">上一页</button><span id="policy-page"></span><button id="policy-next">下一页</button>
           <span role="status" id="copy-status"></span><button id="copy-policy">一键复制</button></footer>
       </dialog>
+      <div id="tear-feedback" role="status" aria-live="polite" hidden></div>
       <section id="tear-list" aria-label="选择撕掉的规矩" hidden></section>
       <section class="hand" aria-label="手牌区">
         <div id="patch-chips"></div>
@@ -102,6 +110,7 @@ export class FloatingHud {
     this.get('#next').onclick = this.get('#stamp').onclick = () => actions.move(1);
     this.get('#xray-toggle').onclick = actions.xray;
     this.get('#sound-toggle').onclick = actions.sound;
+    this.get('#music-toggle').onclick = actions.music;
     this.get('#tour-help').onclick = actions.tour;
     this.get('#tour-demo').onclick = actions.demo;
     this.get('#patch-chips').onclick = e => {
@@ -229,6 +238,7 @@ export class FloatingHud {
   }
 
   private fly(rect: DOMRect, text: string) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const ghost = document.createElement('div');
     ghost.className = 'card flying';
     ghost.textContent = text;
@@ -241,7 +251,7 @@ export class FloatingHud {
   }
 
   render(title: string, kind: SceneKind, result: CounterexampleEvalResult, cards: HandCard[], status: CaseStatus) {
-    const { progress, stamp, custom, resolved } = status;
+    const { progress, stamp, custom, rechecked } = status;
     this.clearNl();
     this.get('#preset-label').textContent = title;
     this.get('#preset-label').classList.toggle('is-custom', custom);
@@ -263,13 +273,22 @@ export class FloatingHud {
     const pressure = computePressure(result);
     this.get('#meter').dataset.tone = pressure.tone;
     this.get('#pressure-value').textContent = pressure.valueText;
-    this.get('#meter i').style.width = `${pressure.value * 100}%`;
-    const copy = describeVerdict(result, cards.some(c => c.strict), stamp, resolved);
+    this.get('#threshold').textContent = String(result.absurdityThreshold);
+    const reason = this.get('#score-reason');
+    reason.title = `${status.reason} · ${RISK_METRIC_NOTE}`;
+    reason.textContent = status.reason;
+    const next = result.verdict === 'COUNTEREXAMPLE_FOUND' ? cards.find(c => !c.strict) : undefined;
+    const copy = describeVerdict(result, next?.id, rechecked);
     const banner = this.get('#verdict-banner');
     banner.dataset.tone = copy.tone;
     this.get('.verdict-headline').textContent = copy.headline;
     this.get('.verdict-detail').textContent = copy.detail;
-    banner.animate([{ transform: 'translate(-50%, -110%)' }, { transform: 'translate(-50%, 0)' }], { duration: 270 });
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      banner.getAnimations().forEach(animation => animation.cancel());
+      banner.animate([{ translate: '0 -9px', opacity: .64 }, { translate: '0 0', opacity: 1 }],
+        { duration: 245, easing: 'cubic-bezier(.18,.8,.2,1)' });
+      this.get('#pressure-value').animate([{ scale: '1.17' }, { scale: '1' }], { duration: 290, easing: 'ease-out' });
+    }
     const input = this.get<HTMLInputElement>('#nl-input');
     input.placeholder = `例：${examples[kind][0]}`;
     this.get('#examples').replaceChildren(...examples[kind].map(text => {
@@ -284,7 +303,12 @@ export class FloatingHud {
     this.renderSlots(blocks[0].id);
     const tearList = this.get('#tear-list');
     tearList.hidden = !status.conflictCards.length;
-    tearList.replaceChildren(...status.conflictCards.map(({ id, label }) => {
+    const hint = document.createElement('div');
+    hint.className = 'tear-hint';
+    hint.dataset.tearHint = '';
+    const tearRow = document.createElement('div');
+    tearRow.className = 'tear-buttons';
+    tearRow.append(...status.conflictCards.map(({ id, label }) => {
       const rule = document.createElement('button');
       rule.type = 'button';
       rule.dataset.tearId = id;
@@ -293,6 +317,9 @@ export class FloatingHud {
       rule.append(heading, label);
       return rule;
     }));
+    tearList.replaceChildren(hint, tearRow);
+    if (status.conflictCards.length) this.applyTearPhase(this.tearPhase === 'idle' ? 'ready' : this.tearPhase);
+    else this.applyTearPhase('idle');
     this.get('.hand').hidden = copy.tone === 'conflict';
     this.get('#patch-chips').replaceChildren(...cards.map(({ id, label, strict }) => {
       const card = document.createElement('button');
@@ -301,11 +328,45 @@ export class FloatingHud {
       if (strict) card.dataset.over = 'true';
       else card.dataset.patchId = id;
       const ribbon = document.createElement('small');
-      ribbon.textContent = `${strict ? '加码' : '堵漏'} · ${id}`;
+      if (id === next?.id) card.classList.add('recommended');
+      ribbon.textContent = `${id === next?.id ? '推荐' : strict ? '加码' : '堵漏'} · ${id}`;
       card.append(ribbon, label);
       card.title = label;
       return card;
     }));
+  }
+
+  setTearPhase(phase: 'idle' | 'rising' | 'bursting' | 'ready') {
+    this.applyTearPhase(phase);
+  }
+
+  private applyTearPhase(phase: 'idle' | 'rising' | 'bursting' | 'ready') {
+    this.tearPhase = phase;
+    const tearList = this.get('#tear-list');
+    tearList.dataset.ready = String(phase === 'ready');
+    const hint = tearList.querySelector<HTMLElement>('[data-tear-hint]');
+    if (!hint) return;
+    hint.textContent = phase === 'rising' ? '红牌正在升空就位，稍候即可点白叉；下方按钮可立即撕牌'
+      : phase === 'bursting' ? '碎片飞散中，下方按钮可立即处理下一组冲突'
+      : phase === 'ready' ? '已可撕牌：点牌面白叉，或直接点下方「撕掉」按钮'
+      : '';
+  }
+
+  flashTearFeedback(text: string) {
+    const feedback = this.get('#tear-feedback');
+    feedback.textContent = text;
+    feedback.hidden = false;
+    if (this.feedbackTimer !== null) window.clearTimeout(this.feedbackTimer);
+    this.feedbackTimer = window.setTimeout(() => {
+      this.feedbackTimer = null;
+      feedback.hidden = true;
+    }, 1800);
+  }
+
+  setFallbackMode() {
+    this.root.classList.add('is-fallback');
+    this.get('#tour-help').hidden = true;
+    this.get('#tour-demo').hidden = true;
   }
 
   reject(text: string) { this.get('#compile-feedback').textContent = text; }
@@ -314,7 +375,11 @@ export class FloatingHud {
     this.reject('');
     this.get('#composer').hidden = true;
   }
-  setSound(enabled: boolean) { this.get('#sound-toggle').textContent = `音效：${enabled ? '开' : '关'}`; }
+  setAudio(channel: 'sound' | 'music', enabled: boolean) {
+    const button = this.get(`#${channel}-toggle`);
+    button.setAttribute('aria-pressed', String(enabled));
+    button.textContent = `${channel === 'music' ? '音乐' : '音效'}：${enabled ? '开' : '关'}`;
+  }
   setTheme(blue: boolean) {
     this.clearNl();
     this.root.inert = blue;

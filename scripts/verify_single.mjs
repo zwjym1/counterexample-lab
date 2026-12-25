@@ -47,7 +47,7 @@ try {
   console.log(`[verify:single] 打开 ${url}`);
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForFunction(
-    () => document.querySelector('#pressure-value')?.textContent?.trim() === '70 / 100',
+    () => document.querySelector('#pressure-value')?.textContent?.trim() === '70',
     undefined,
     { timeout: 15_000 },
   );
@@ -55,7 +55,7 @@ try {
   // 托底案卷首屏
   const presetLabel = (await page.locator('#preset-label').innerText()).trim();
   check('案卷标题为社团排班惨案', presetLabel.includes('社团排班惨案'), presetLabel);
-  check('离谱指数 70 / 100', true);
+  check('原始风险分 70', true);
   check('三案进度标记', (await page.locator('.case-progress i').count()) === 3);
   check('案卷面板可见', await page.locator('.case-panel').isVisible());
 
@@ -93,11 +93,11 @@ try {
   // 手牌交互：拍牌 R4 / R5 / R6 堵住漏洞
   for (const id of ['R4', 'R5', 'R6']) await page.locator(`[data-patch-id="${id}"]`).click();
   await page.waitForFunction(
-    () => document.querySelector('#pressure-value')?.textContent?.trim() === '10 / 100',
+    () => document.querySelector('#pressure-value')?.textContent?.trim() === '10',
     undefined,
     { timeout: 10_000 },
   );
-  check('拍三张补丁后离谱指数 10 / 100', true);
+  check('拍三张补丁后原始风险分 10', true);
   const bannerAfterPatch = (await page.locator('#verdict-banner').innerText()).trim();
   check('漏洞已堵住', bannerAfterPatch.includes('漏洞已堵住'), bannerAfterPatch.replace(/\s+/g, ' '));
 

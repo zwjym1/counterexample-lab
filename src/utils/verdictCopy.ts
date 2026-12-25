@@ -1,5 +1,6 @@
-import type { CompiledRule, CounterexampleEvalResult } from '../types/counterexample';
+import type { CompiledRule, CounterexampleEvalResult, PresetPayload } from '../types/counterexample';
 import type { SceneKind } from '../scene/scenarioConfig';
+import { scoreTerms } from '../core/ruleEngine';
 
 export const cases = { schedule: '案卷 01：社团排班惨案', scholarship: '案卷 02：奖学金钻空子', credits: '案卷 03：毕业学分死循环' };
 const demands = {
@@ -13,28 +14,39 @@ export function demand(rule: CompiledRule, kind: SceneKind, custom: boolean) {
   return (!custom && demands[kind][index]) || rule.description.replace(/^(补丁|过度约束)\s*\d*[:：]\s*/, '');
 }
 
-export function isCaseSafe(result: CounterexampleEvalResult): boolean {
-  return result.satisfiable && (result.legalSolution ?? result.counterexample) !== null && result.absurdityScore !== null &&
-    result.absurdityScore <= result.absurdityThreshold;
+type Assessment = Pick<CounterexampleEvalResult, 'absurdityScore' | 'absurdityThreshold'> & Partial<Pick<CounterexampleEvalResult, 'verdict' | 'satisfiable'>>;
+export function isCaseSafe(result: Assessment): boolean {
+  const score = result.absurdityScore;
+  return result.verdict === 'QED_VERIFIED' && result.satisfiable !== false && score !== null && Number.isFinite(score) && score < result.absurdityThreshold;
 }
 
 export function computePressure(result: CounterexampleEvalResult) {
-  const score = result.absurdityScore;
-  if (score == null) return { value: 0, valueText: '— / 100', tone: 'danger' };
-  const level = Math.min(100, Math.max(0, score));
-  return { value: level / 100, valueText: `${level} / 100`,
-    tone: isCaseSafe(result) ? 'safe' : level >= 60 ? 'danger' : 'warn' };
+  return { valueText: String(result.absurdityScore ?? '—'), tone: isCaseSafe(result) ? 'safe' : 'danger' };
 }
 
-export function describeVerdict(result: CounterexampleEvalResult, canRaise: boolean, stamp = false, resolved = false) {
+export const RISK_METRIC_NOTE = '按本案设定规则与目标计算，非跨案可比的公平性评价';
+
+const labels: Record<string, string> = {
+  'maxLoad,minLoad': '班次差', maxConsecutive: '连续值班', gpa_x10: '绩点差', penalty: '处分', papers: '缺论文', core: '核心课差额', capstone: '缺毕设', lab: '实验差额',
+};
+export function scoreReason(preset: PresetPayload, result: CounterexampleEvalResult) {
+  const solution = result.counterexample ?? result.legalSolution;
+  if (!solution) return '没有合规方案，无法评分';
+  const terms = scoreTerms(preset, solution).filter(t => t.score !== 0).sort((a,b) => Math.abs(b.score) - Math.abs(a.score));
+  return terms.slice(0, 3).map(({ keys, score }) => {
+    const name = keys.join(',');
+    return `${Object.hasOwn(labels, name) ? labels[name] : name || '常数项'} ${score > 0 ? '+' : ''}${score}`;
+  }).join(' · ') || '各项风险贡献均为 0';
+}
+
+export function describeVerdict(result: CounterexampleEvalResult, next: string | undefined, rechecked: boolean) {
   if (result.verdict === 'UNSAT_CONFLICT') {
     const count = result.musRuleIds.length;
-    return { tone: 'conflict', headline: count ? `${count} 条规矩打起来了！` : '基础规矩互相矛盾！',
-      detail: count ? '点掉任意一张红牌，解开死局' : '请修改案卷里的固定规矩' };
+    return { tone: 'conflict', headline: rechecked ? '重检后仍有冲突' : count ? `${count} 条规矩打起来了！` : '基础规矩互相矛盾！',
+      detail: count ? '撕一张红牌解除这组冲突，再自动重检剩余规则' : '请修改案卷里的固定规矩' };
   }
   if (isCaseSafe(result)) {
-    return { tone: 'success', headline: '漏洞已堵住！', detail: stamp ? '规矩不再打架，点击印章继续' : canRaise ? '还能再加码吗？试试打出红牌' : '所有规矩都能同时满足' };
+    return { tone: 'success', headline: rechecked ? '重检通过，漏洞已堵住！' : '漏洞已堵住！', detail: '本案目标下无反例：最坏合规方案也低于阈值，可复制修订后的规章' };
   }
-  const level = Math.round(computePressure(result).value * 100);
-  return { tone: 'danger', headline: resolved ? '死局解开了，还有漏洞！' : '钻空子成功！', detail: `完全守规矩，离谱指数 ${level} / 100。不服？出牌堵我！` };
+  return { tone: 'danger', headline: rechecked ? '重检有解，还有漏洞！' : '钻空子成功！', detail: next ? `下一步：试打「${next}」，再看反例怎么变` : '下一步：加一条规矩，重新检验' };
 }

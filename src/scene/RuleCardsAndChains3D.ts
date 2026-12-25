@@ -22,6 +22,7 @@ export interface RuleCardsCallbacks {
   onCardSlam?: () => void;
   onChainAlarm?: () => void;
   onChainSnap?: () => void;
+  onDeleteReady?: () => void;
 }
 
 interface CardEntity {
@@ -456,12 +457,19 @@ export class RuleCardsAndChains3D {
       this.chainMat.opacity = this.shardMat.opacity = 1;
       this.layoutFocus();
       this.alignToCamera();
-      if (this.conflicts.length) this.callbacks.onChainAlarm?.();
+      if (this.conflicts.length) {
+        this.callbacks.onChainAlarm?.();
+        this.callbacks.onDeleteReady?.();
+      }
     }
   }
 
   update(dt: number, elapsed: number): void {
-    if (!this.burstTime) this.riseTime = Math.max(0, this.riseTime - dt);
+    if (!this.burstTime) {
+      const wasRising = this.riseTime > 0;
+      this.riseTime = Math.max(0, this.riseTime - dt);
+      if (wasRising && this.riseTime === 0 && this.deleteTargets.length) this.callbacks.onDeleteReady?.();
+    }
     this.alignToCamera();
     if (this.camera.aspect !== this.layoutAspect) this.layoutFocus();
     if (this.theme.isBlueprint !== this.lastBlueprint) {
@@ -498,6 +506,12 @@ export class RuleCardsAndChains3D {
       // 整组轻微浮动，链条与命中区域同步。
       this.focus.translateY(Math.sin(elapsed * 1.7) * this.focus.scale.y * 0.024);
     }
+  }
+
+  getDeletePhase(): 'idle' | 'rising' | 'bursting' | 'ready' {
+    if (this.burstTime > 0) return 'bursting';
+    if (this.riseTime > 0) return 'rising';
+    return this.deleteTargets.length ? 'ready' : 'idle';
   }
 
   handlePointer(ndc: THREE.Vector2, camera: THREE.Camera, raycaster: THREE.Raycaster): string | null {

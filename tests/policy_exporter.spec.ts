@@ -44,6 +44,7 @@ describe('防杠精版规章正文生成器', () => {
       scenarioName: '社团/实验室排班规则',
       activeRules,
       tornRules: [preset.overConstraintForUNSAT],
+      verdict: 'QED_VERIFIED',
       absurdityScore: 10,
       absurdityThreshold: 20,
     });
@@ -79,7 +80,7 @@ describe('防杠精版规章正文生成器', () => {
     expect(markdown).not.toContain('出差');
     expect(markdown).not.toContain('补丁1');
     expect(markdown).toContain(
-      '已通过 Counterexample Lab 反例压测，当前离谱指数 10/100，无逻辑冲突',
+      '已通过 Counterexample Lab 反例压测，原始风险分 10，反例阈值 20（含），无逻辑冲突',
     );
     expect(markdown).not.toMatch(FORBIDDEN_ACRONYMS);
   });
@@ -139,7 +140,8 @@ describe('防杠精版规章正文生成器', () => {
     expect(markdown).toContain('每人最多值班 2 次');
     expect(markdown).not.toContain('旧版冲突条款');
     expect(markdown).not.toContain('Alice');
-    expect(markdown).toContain('5/100');
+    expect(markdown).toContain('原始风险分 5');
+    expect(markdown).not.toContain('已通过');
   });
 
   it('术语转写延续人话口径，不含专业缩写与原始符号', () => {
@@ -171,6 +173,7 @@ describe('防杠精版规章正文生成器', () => {
       activeRules,
       tornRules: [torn],
       tornReasons: { [torn.ruleId]: reason },
+      verdict: 'QED_VERIFIED',
       absurdityScore: 10,
       absurdityThreshold: 20,
     });
@@ -181,7 +184,7 @@ describe('防杠精版规章正文生成器', () => {
     expect(markdown).toContain('6. 严禁同一人连续两班值守');
     expect(markdown).not.toContain('7. ');
     expect(markdown).toContain(
-      '已通过 Counterexample Lab 反例压测，当前离谱指数 10/100，无逻辑冲突',
+      '已通过 Counterexample Lab 反例压测，原始风险分 10，反例阈值 20（含），无逻辑冲突',
     );
     expect(markdown.indexOf('已废止条款')).toBeLessThan(markdown.indexOf('已通过 Counterexample Lab'));
   });
@@ -210,24 +213,19 @@ describe('防杠精版规章正文生成器', () => {
     }
   });
 
-  it('离谱指数按 0~100 取整展示，标题可覆盖', () => {
+  it('原始风险分不截断，压线和无解不通过，标题可覆盖', () => {
     const base = {
       scenarioName: '奖学金评优规则',
       activeRules: [customRule('R1', '绩点不得低于 2.0')],
       absurdityThreshold: 25,
     };
-    expect(new PolicyExporter({ ...base, absurdityScore: 120 }).exportMarkdownText()).toContain(
-      '当前离谱指数 100/100',
-    );
-    expect(new PolicyExporter({ ...base, absurdityScore: -5 }).exportMarkdownText()).toContain(
-      '当前离谱指数 0/100',
-    );
-    expect(new PolicyExporter({ ...base, absurdityScore: null }).exportMarkdownText()).toContain(
-      '当前离谱指数 0/100',
-    );
-    expect(new PolicyExporter({ ...base, absurdityScore: 15.6 }).exportMarkdownText()).toContain(
-      '当前离谱指数 16/100',
-    );
+    for (const score of [120, -5, 15.6]) {
+      expect(exportPolicyMarkdown({ ...base, absurdityScore: score })).toContain(`原始风险分 ${score}`);
+    }
+    const boundary = { ...base, absurdityScore: 25 };
+    expect(exportPolicyMarkdown({ ...boundary, verdict: 'COUNTEREXAMPLE_FOUND' })).toContain('仍有漏洞');
+    expect(exportPolicyMarkdown({ ...boundary, verdict: 'QED_VERIFIED' })).not.toContain('已通过');
+    expect(exportPolicyMarkdown({ ...base, absurdityScore: null, verdict: 'UNSAT_CONFLICT' })).toContain('无法评分');
     expect(
       new PolicyExporter({ ...base, absurdityScore: 15, title: '2026 年奖学金评选办法' }).exportMarkdownText(),
     ).toContain('《2026 年奖学金评选办法》');

@@ -453,12 +453,7 @@ export function parseAbsurdityFormulaIdentifiers(formula: string): string[] {
   return [...collectIdentifiers(ast)];
 }
 
-export function createAbsurdityEvaluator(
-  formula: string,
-  variables: DomainVariable[],
-): (assignment: Assignment) => number {
-  const ast = parseFormula(formula);
-  const referenced = collectIdentifiers(ast);
+function formulaEnvironment(variables: DomainVariable[], referenced: Set<string>) {
   const needsScheduleMetrics =
     referenced.has('maxLoad') || referenced.has('minLoad') || referenced.has('maxConsecutive');
 
@@ -476,7 +471,7 @@ export function createAbsurdityEvaluator(
     }
   }
 
-  return (assignment: Assignment): number => {
+  return (assignment: Assignment) => {
     const env: Record<string, number> = {};
     for (const varDef of variables) {
       const raw = assignment[varDef.varId];
@@ -522,8 +517,34 @@ export function createAbsurdityEvaluator(
       env.maxConsecutive = maxConsecutive;
     }
 
-    return evaluateFormulaNode(ast, env);
+    return env;
   };
+}
+
+export function createAbsurdityEvaluator(
+  formula: string,
+  variables: DomainVariable[],
+): (assignment: Assignment) => number {
+  const ast = parseFormula(formula);
+  const environment = formulaEnvironment(variables, collectIdentifiers(ast));
+  return assignment => evaluateFormulaNode(ast, environment(assignment));
+}
+
+// 只对最终选出的解拆分加法项，与求解器共用同一棵公式树的求值逻辑。
+export function scoreTerms(preset: PresetPayload, assignment: Assignment) {
+  const ast = parseFormula(preset.absurdityFormula);
+  const env = formulaEnvironment(preset.variables, collectIdentifiers(ast))(assignment);
+  const terms: { keys: string[]; score: number }[] = [];
+  function visit(node: FormulaNode) {
+    if (node.kind === 'binary' && node.op === '+') {
+      visit(node.left);
+      visit(node.right);
+    } else {
+      terms.push({ keys: [...collectIdentifiers(node)], score: evaluateFormulaNode(node, env) });
+    }
+  }
+  visit(ast);
+  return terms;
 }
 
 /**

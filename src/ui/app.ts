@@ -19,13 +19,29 @@ import type {
   RuleOperator,
 } from '../types/counterexample';
 import { SoundEngine } from '../utils/sound';
-import { cases, computePressure, demand, isCaseSafe } from '../utils/verdictCopy';
+import { cases, computePressure, demand, describeVerdict, isCaseSafe, scoreReason } from '../utils/verdictCopy';
 import { getCustomCheckupBase } from './casePresets';
 import { exportPolicyMarkdown } from './policyExporter';
 import { RULE_SCENARIOS, type RuleDsl } from './ruleBlocks';
 import './styles.css';
 
 const dataset = datasetJson as PresetDataset;
+
+function escapeHtml(value: unknown): string {
+  return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function supportsWebGL(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
+    if (!context) return false;
+    context.getExtension('WEBGL_lose_context')?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const builtinKeys = ['preset_1', 'preset_2', 'preset_3'] as const;
 type BuiltinKey = typeof builtinKeys[number];
@@ -81,11 +97,12 @@ function buildStressPreset(base: PresetPayload): PresetPayload {
 class TribunalApp {
   private readonly theme = new LogicThemeController();
   private readonly sound = new SoundEngine();
-  private readonly board: TribunalBoard3D;
-  private readonly ruleCards: RuleCardsAndChains3D;
+  private readonly board: TribunalBoard3D | null;
+  private readonly ruleCards: RuleCardsAndChains3D | null;
   private readonly hud: FloatingHud;
   private readonly xray: XRayDrawer;
-  private readonly tour: OnboardingTour;
+  private readonly tour: OnboardingTour | null;
+  private fallbackPanel: HTMLElement | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly stressPreset: PresetPayload;
   private tourSnapshot: {
@@ -111,20 +128,6 @@ class TribunalApp {
     const hudLayer = document.getElementById('hud-layer') as HTMLElement;
 
     this.stressPreset = buildStressPreset(getBuiltinPreset('preset_1'));
-    this.board = new TribunalBoard3D(stage, this.theme, {
-      onChipLand: () => {
-        this.chipPitchToggle = !this.chipPitchToggle;
-        this.sound.woodTap(this.chipPitchToggle ? 1 : 0.86);
-      },
-    });
-    this.ruleCards = new RuleCardsAndChains3D(this.board.scene, this.board.getCamera(), this.theme, {
-      onDeleteRule: (ruleId) => this.handleDeleteRule(ruleId),
-      onCardSlam: () => this.sound.cardSlam(),
-      onChainAlarm: () => this.sound.chainAlarm(),
-      onChainSnap: () => this.sound.chainSnap(),
-    });
-    this.board.registerUpdatable((dt, elapsed) => this.ruleCards.update(dt, elapsed));
-
     this.hud = new FloatingHud(hudLayer, {
       tear: id => this.handleDeleteRule(id),
       move: (step, custom) => {
@@ -146,36 +149,143 @@ class TribunalApp {
       importCase: text => this.importCase(text),
       xray: () => this.toggle(),
       sound: () => {
-        this.hud.setSound(this.sound.toggle());
+        this.hud.setAudio('sound', this.sound.toggle());
         if (this.sound.enabled) this.sound.woodTap(1);
       },
-      tour: () => this.tour.open(),
-      demo: () => this.tour.open({ demo: true }),
+      music: () => this.hud.setAudio('music', this.sound.toggleMusic()),
+      tour: () => this.tour?.open(),
+      demo: () => this.tour?.open({ demo: true }),
     });
     this.xray = new XRayDrawer(hudLayer, () => this.toggle(), () => this.activate('stress20', this.stressPreset));
-    this.board.getCanvas().setAttribute('tabindex', '-1');
-    this.tour = new OnboardingTour({
-      container: hudLayer,
-      getStep3Rect: () => this.conflictScreenRect(),
-      getDeletePoints: () => this.conflictDeletePoints(),
-      isStep3Settled: () => this.ruleCards.isConflictSettled(),
-      onOpen: () => this.enterTour(),
-      onEnterStep3: () => this.enterTourConflict(),
-      onLeaveStep3: () => this.leaveTourState(),
-      onClose: () => {
-        this.hud.setInert(this.theme.isBlueprint);
-        this.board.getCanvas().focus({ preventScroll: true });
-      },
-    });
-    this.hud.setSound(this.sound.enabled);
+
+    let board: TribunalBoard3D | null = null;
+    let ruleCards: RuleCardsAndChains3D | null = null;
+    let tour: OnboardingTour | null = null;
+    let initError: unknown = null;
+    if (!supportsWebGL()) {
+      initError = new Error('WebGL unavailable');
+    } else {
+      try {
+        board = new TribunalBoard3D(stage, this.theme, {
+          onChipLand: () => {
+            this.chipPitchToggle = !this.chipPitchToggle;
+            this.sound.woodTap(this.chipPitchToggle ? 1 : 0.86);
+          },
+        });
+        const cards = new RuleCardsAndChains3D(board.scene, board.getCamera(), this.theme, {
+          onDeleteRule: (ruleId) => this.handleDeleteRule(ruleId),
+          onCardSlam: () => this.sound.cardSlam(),
+          onChainAlarm: () => this.sound.chainAlarm(),
+          onChainSnap: () => this.sound.chainSnap(),
+          onDeleteReady: () => this.syncTearPhase(),
+        });
+        board.registerUpdatable((dt, elapsed) => cards.update(dt, elapsed));
+        ruleCards = cards;
+      } catch (error) {
+        initError = error;
+      }
+    }
+    if (initError) {
+      try {
+        board?.dispose();
+      } catch {
+        // 初始化中断时忽略二次清理异常
+      }
+      board = null;
+      ruleCards = null;
+      stage.querySelectorAll('.tribunal-canvas, .pawn-bubble').forEach(el => el.remove());
+      this.createFallback(stage, initError);
+      this.hud.setFallbackMode();
+    }
+    this.board = board;
+    this.ruleCards = ruleCards;
+    if (board && ruleCards) {
+      const boundBoard = board;
+      tour = new OnboardingTour({
+        container: hudLayer,
+        getStep3Rect: () => this.conflictScreenRect(),
+        getDeletePoints: () => this.conflictDeletePoints(),
+        isStep3Settled: () => this.ruleCards?.isConflictSettled() ?? true,
+        onOpen: () => this.enterTour(),
+        onEnterStep3: () => this.enterTourConflict(),
+        onLeaveStep3: () => this.leaveTourState(),
+        onClose: () => {
+          this.hud.setInert(this.theme.isBlueprint);
+          boundBoard.getCanvas().focus({ preventScroll: true });
+        },
+      });
+      boundBoard.getCanvas().setAttribute('tabindex', '-1');
+    }
+    this.tour = tour;
+    this.hud.setAudio('sound', this.sound.enabled);
+    this.hud.setAudio('music', this.sound.musicEnabled);
     this.activate(this.presetKey, this.preset);
     this.bindCanvasEvents();
     this.bindKeyboard();
     this.exposeDebugApi();
     window.addEventListener('beforeunload', () => this.dispose());
-    if (!OnboardingTour.hasSeen()) {
-      requestAnimationFrame(() => { if (!this.tour.isOpen) this.tour.open(); });
+    if (this.tour && !OnboardingTour.hasSeen()) {
+      requestAnimationFrame(() => { if (this.tour && !this.tour.isOpen) this.tour.open(); });
     }
+  }
+
+  private createFallback(stage: HTMLElement, error: unknown): void {
+    const panel = document.createElement('section');
+    panel.className = 'fallback-panel';
+    panel.id = 'fallback-panel';
+    panel.setAttribute('aria-label', '规则法庭二维兼容视图');
+    panel.dataset.webglError = error instanceof Error ? error.message : String(error ?? '');
+    panel.innerHTML = `
+      <div class="fallback-compat" role="alert"><strong>兼容性提示：</strong>当前浏览器或设备未启用 WebGL，3D 沙盘无法启动，已切换为二维规则法庭。规则求解、反例结论、出牌 / 撕牌与规章导出仍可正常使用；启用硬件加速或更换支持 WebGL 的浏览器即可恢复 3D 沙盘。</div>
+      <h2>规则法庭 · 二维规则视图</h2>
+      <p class="fallback-purpose">输入制度规则 → 找最坏合规反例 → 修订与导出</p>
+      <div class="fallback-verdict" data-fallback-verdict role="status"></div>
+      <h3>当前规则 <small data-fallback-count></small></h3>
+      <ul class="fallback-rules" data-fallback-rules></ul>`;
+    stage.append(panel);
+    this.fallbackPanel = panel;
+  }
+
+  private renderFallback(): void {
+    const panel = this.fallbackPanel;
+    if (!panel || !this.result) return;
+    const result = this.result;
+    const mus = new Set(result.musRuleIds);
+    const nextRule = this.available().find(rule => rule !== this.preset.overConstraintForUNSAT);
+    const copy = describeVerdict(result, nextRule?.ruleId, false);
+    const assignment = result.counterexample ?? result.legalSolution;
+    const assignmentText = assignment
+      ? Object.entries(assignment).map(([key, value]) => `${key}=${value}`).join(' · ')
+      : '无可行解';
+    const verdict = panel.querySelector<HTMLElement>('[data-fallback-verdict]')!;
+    verdict.dataset.tone = copy.tone;
+    verdict.innerHTML = `<strong>${escapeHtml(copy.headline)}</strong><span>${escapeHtml(copy.detail)}</span>
+      <dl><dt>原始风险分</dt><dd>${escapeHtml(result.absurdityScore ?? '—')}</dd><dt>反例阈值</dt><dd>${escapeHtml(result.absurdityThreshold)}</dd></dl>
+      <p class="fallback-assignment">${result.verdict === 'UNSAT_CONFLICT'
+        ? `冲突核：${escapeHtml(result.musRuleIds.join('、') || '固定规矩')}`
+        : `当前${result.counterexample ? '反例' : '合规解'}：${escapeHtml(assignmentText)}`}</p>`;
+    const list = panel.querySelector<HTMLElement>('[data-fallback-rules]')!;
+    list.replaceChildren(...this.rules.map((rule) => {
+      const item = document.createElement('li');
+      item.className = `fallback-rule${mus.has(rule.ruleId) ? ' is-mus' : ''}`;
+      item.dataset.fallbackRule = rule.ruleId;
+      const id = document.createElement('b');
+      id.textContent = rule.ruleId;
+      const text = document.createElement('span');
+      text.textContent = this.caption(rule);
+      const tag = document.createElement('em');
+      tag.textContent = mus.has(rule.ruleId) ? '冲突红牌' : rule.operator;
+      item.append(id, text, tag);
+      return item;
+    }));
+    panel.querySelector<HTMLElement>('[data-fallback-count]')!.textContent = `${this.rules.length} 条`;
+  }
+
+  private syncTearPhase(): void {
+    if (!this.result) return;
+    const phase = !this.result.musRuleIds.length ? 'idle'
+      : this.ruleCards ? this.ruleCards.getDeletePhase() : 'ready';
+    this.hud.setTearPhase(phase);
   }
 
   private enterTour(): void {
@@ -240,17 +350,29 @@ class TribunalApp {
   }
 
   private conflictScreenRect() {
-    const rect = this.board.getCanvas().getBoundingClientRect();
+    const board = this.board;
+    const ruleCards = this.ruleCards;
+    if (!board || !ruleCards) return null;
+    const rect = board.getCanvas().getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    return this.ruleCards.getConflictScreenRect(rect);
+    return ruleCards.getConflictScreenRect(rect);
   }
 
   private deleteScreenPoint(ruleId: string) {
-    const world = this.ruleCards.getDeleteButtonWorldPosition(ruleId);
+    const board = this.board;
+    const ruleCards = this.ruleCards;
+    if (!board || !ruleCards) {
+      const button = document.querySelector<HTMLElement>(`#tear-list [data-tear-id="${ruleId}"]`);
+      if (!button) return null;
+      const rect = button.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+    const world = ruleCards.getDeleteButtonWorldPosition(ruleId);
     if (!world) return null;
-    const camera = this.board.getCamera();
+    const camera = board.getCamera();
     const projected = world.clone().project(camera);
-    const rect = this.board.getCanvas().getBoundingClientRect();
+    const rect = board.getCanvas().getBoundingClientRect();
     return {
       x: rect.left + (projected.x * 0.5 + 0.5) * rect.width,
       y: rect.top + (-projected.y * 0.5 + 0.5) * rect.height,
@@ -296,6 +418,10 @@ class TribunalApp {
         originTone, originLabel: { over: '加码', initial: '原规矩', patch: '堵漏', custom: '手写' }[originTone],
       };
     });
+    if (!this.ruleCards) {
+      this.renderFallback();
+      return;
+    }
     this.ruleCards.setCards({ cards, musIds: this.result.musRuleIds, blueprint, animateNew });
   }
 
@@ -306,14 +432,16 @@ class TribunalApp {
     const result = this.result = evaluatePreset(preset, this.rules);
     const conflict = result.verdict === 'UNSAT_CONFLICT';
     const stamp = isCaseSafe(result);
-    this.board.applyJudgement({ preset, kind, verdict: stamp ? 'QED_VERIFIED' : result.verdict,
+    this.board?.applyJudgement({ preset, kind, verdict: result.verdict,
       assignment: result.counterexample ?? result.legalSolution ?? null,
       mode: conflict ? 'clear' : action === 'open' ? 'slam' : 'spring',
     });
-    this.board.setConflictMode(conflict);
+    this.board?.setConflictMode(conflict);
     this.syncCards(action === 'play');
-    if (action === 'play' && conflict) this.sound.cardSlam();
-    const resolved = action === 'tear' && !conflict;
+    if (action === 'play') {
+      if (conflict) this.sound.cardSlam();
+      else this.sound.paperSlide();
+    }
     const custom = this.presetKey === 'custom';
     if (stamp && !custom) this.closed.add(this.presetKey);
     const title = custom ? preset.name : this.presetKey === 'stress20' ? '排班特案 · 20 条规矩' : cases[kind];
@@ -323,15 +451,20 @@ class TribunalApp {
       progress: builtinKeys.map(key => ({ current: key === this.presetKey, closed: this.closed.has(key) })),
       conflictCards: this.rules.filter(rule => result.musRuleIds.includes(rule.ruleId))
         .map(rule => ({ id: rule.ruleId, label: this.caption(rule) })),
-      stamp, resolved, custom,
+      stamp, rechecked: action === 'tear', custom, reason: scoreReason(preset, result),
     });
+    this.syncTearPhase();
     if (this.xray.isOpen) this.renderBlueprint();
-    if (conflict) this.board.triggerShake(0.11, 0.32);
-    else this.timer = window.setTimeout(() => {
-      this.timer = null;
-      if (stamp) this.sound.settleChime();
-      else this.sound.comedicThud();
-    }, 550);
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (conflict) {
+      if (!reduced) this.board?.triggerShake(.065, .23);
+    } else if (action !== 'open') {
+      this.timer = window.setTimeout(() => {
+        this.timer = null;
+        if (stamp) this.sound.settleChime();
+        else this.sound.comedicThud();
+      }, reduced ? 0 : stamp ? 350 : 425);
+    }
   }
 
   private handleDeleteRule(id: string) {
@@ -344,7 +477,7 @@ class TribunalApp {
       : '经反例压测无解后废止';
     this.torn = this.torn.filter(item => item.rule.ruleId !== id);
     this.torn.push({ rule, reason });
-    this.ruleCards.burstChain(id);
+    this.ruleCards?.burstChain(id);
     this.rules = this.rules.filter(item => item.ruleId !== id);
     this.present('tear');
   }
@@ -391,12 +524,7 @@ class TribunalApp {
   private diagnostics() { return buildXRayData(this.preset, this.rules, this.result); }
 
   private renderBlueprint() {
-    const data = this.diagnostics();
-    if (this.presetKey === 'stress20' && !data.objective.points.length) {
-      const base = getBuiltinPreset('preset_1');
-      const baseline = buildXRayData(base, base.initialRules, evaluatePreset(base, base.initialRules));
-      this.xray.render(data, baseline.objective);
-    } else this.xray.render(data);
+    this.xray.render(this.diagnostics(), this.result);
   }
 
   private toggle() {
@@ -417,12 +545,21 @@ class TribunalApp {
     }
   }
   private bindCanvasEvents(): void {
-    const canvas = this.board.getCanvas();
+    const board = this.board;
+    const ruleCards = this.ruleCards;
+    if (!board || !ruleCards) return;
+    const canvas = board.getCanvas();
     let press: { id: string; pointer: number; x: number; y: number; result: CounterexampleEvalResult } | null = null;
     canvas.addEventListener('pointerdown', event => {
       if (!event.isPrimary || event.button !== 0) return;
       const id = this.pickDeleteButton(event);
-      if (!id) return;
+      if (!id) {
+        const phase = ruleCards.getDeletePhase();
+        if (phase === 'rising' || phase === 'bursting') {
+          this.hud.flashTearFeedback('红牌还在就位，请稍候片刻，或直接点下方「撕掉」按钮');
+        }
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       canvas.setPointerCapture(event.pointerId);
@@ -441,28 +578,31 @@ class TribunalApp {
     }, true);
     canvas.addEventListener('pointermove', (event) => {
       const ruleId = this.pickDeleteButton(event);
-      this.ruleCards.setHoveredDelete(ruleId);
+      ruleCards.setHoveredDelete(ruleId);
       canvas.style.cursor = ruleId ? 'pointer' : 'default';
     });
     canvas.addEventListener('pointerleave', () => {
-      this.ruleCards.setHoveredDelete(null);
+      ruleCards.setHoveredDelete(null);
       canvas.style.cursor = 'default';
     });
   }
 
   private pickDeleteButton(event: PointerEvent): string | null {
-    const canvas = this.board.getCanvas();
+    const board = this.board;
+    const ruleCards = this.ruleCards;
+    if (!board || !ruleCards) return null;
+    const canvas = board.getCanvas();
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndc = new THREE.Vector2(
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1,
     );
-    return this.ruleCards.handlePointer(ndc, this.board.getCamera(), this.raycaster);
+    return ruleCards.handlePointer(ndc, board.getCamera(), this.raycaster);
   }
   private bindKeyboard(): void {
     window.addEventListener('keydown', (event) => {
-      if (this.tour.isOpen) {
+      if (this.tour?.isOpen) {
         if (event.key === 'Escape') {
           event.preventDefault();
           this.tour.close();
@@ -491,14 +631,18 @@ class TribunalApp {
         presetKey: this.presetKey, presetId: this.preset.presetId, presetName: this.preset.name,
         sceneKind: detectSceneKind(this.preset), rules: this.rules, result: this.result,
         musIds: this.result.musRuleIds, pressure: computePressure(this.result),
-        camera: this.board.getCamera().quaternion.toArray(),
+        camera: this.board?.getCamera().quaternion.toArray() ?? [],
         theme: this.theme.currentMode,
         xrayOpen: this.xray.isOpen,
+        renderMode: this.board ? '3d' : '2d-fallback',
       }),
-      getRendererStats: () => this.board.getRendererStats(),
-      isRuleCardsSettled: () => this.ruleCards.isSettled(),
-      getChipDebug: () => this.board.getChipDebug(),
-      getRigDebug: () => this.board.getRigDebug(),
+      getRendererStats: () => this.board?.getRendererStats() ?? { geometries: 0, textures: 0, programs: 0 },
+      isRuleCardsSettled: () => this.ruleCards?.isSettled() ?? true,
+      getDeletePhase: () => this.ruleCards?.getDeletePhase() ?? (this.result.musRuleIds.length ? 'ready' : 'idle'),
+      getChipDebug: () => this.board?.getChipDebug() ?? [],
+      getRigDebug: () => this.board?.getRigDebug() ?? {
+        wireframe: false, blend: this.theme.currentBlend, rigKind: null, pawns: 0, chips: 0, elapsed: 0,
+      },
       getDeleteScreenPoint: (ruleId: string) => this.deleteScreenPoint(ruleId),
       getXRayData: () => this.diagnostics(),
     };
@@ -507,8 +651,9 @@ class TribunalApp {
 
   private dispose(): void {
     this.clearTimer();
-    this.ruleCards.dispose();
-    this.board.dispose();
+    this.sound.dispose();
+    this.ruleCards?.dispose();
+    this.board?.dispose();
   }
 }
 

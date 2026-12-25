@@ -29,6 +29,7 @@ export const CUSTOM_CHECKUP_BASES: Record<RuleScenario, PresetPayload> = {
     presetId: 'custom_checkup_schedule',
     name: '社团排班 · 自定义体检',
     variables: scenarioBaseVariables('schedule'),
+    // 风险分按本案规则与目标计算，非跨案可比的公平性评价。
     absurdityFormula: '10 * (maxLoad - minLoad) + 5 * (maxConsecutive - 1)',
     absurdityThreshold: 20,
     initialRules: [
@@ -47,6 +48,7 @@ export const CUSTOM_CHECKUP_BASES: Record<RuleScenario, PresetPayload> = {
     presetId: 'custom_checkup_scholarship',
     name: '奖学金评优 · 自定义体检',
     variables: scenarioBaseVariables('scholarship'),
+    // 风险分按本案规则与目标计算，非跨案可比的公平性评价。
     absurdityFormula: '3 * (40 - gpa_x10) + 50 * penalty + (papers == 0 ? 15 : 0)',
     absurdityThreshold: 25,
     initialRules: [
@@ -65,6 +67,7 @@ export const CUSTOM_CHECKUP_BASES: Record<RuleScenario, PresetPayload> = {
     presetId: 'custom_checkup_credits',
     name: '毕业学分 · 自定义体检',
     variables: scenarioBaseVariables('credits'),
+    // 风险分按本案规则与目标计算，非跨案可比的公平性评价。
     absurdityFormula: '4 * (16 - core) + 40 * (1 - capstone) + 3 * (6 - lab)',
     absurdityThreshold: 30,
     initialRules: [

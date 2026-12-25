@@ -45,11 +45,26 @@ test.beforeEach(async ({ page }) => {
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   await page.addInitScript(() => localStorage.setItem('counterexample-lab.onboarding-guide.v1', '1'));
   await page.goto('/');
-  await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
+  await expect(page.locator('#pressure-value')).toHaveText('70');
 });
 test.afterEach(() => expect(errors).toEqual([]));
 
-test('开局自动落位，指数和棋子诉求来自真实分配', async ({ page }) => {
+test('音乐与音效可独立开关，刷新后仍生效', async ({ page }) => {
+  const music = page.locator('#music-toggle');
+  const sound = page.locator('#sound-toggle');
+  await music.click();
+  await expect(music).toHaveAttribute('aria-pressed', 'false');
+  await expect(sound).toHaveAttribute('aria-pressed', 'true');
+  await sound.click();
+  await music.click();
+  await page.reload();
+  await expect(sound).toHaveText('音效：关');
+  await expect(music).toHaveText('音乐：开');
+  await sound.click();
+  await expect(sound).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('开局自动落位，风险分和棋子诉求来自真实分配', async ({ page }) => {
   await landed(page);
   await expect(page.locator('.pawn-bubble')).toContainText('连值 5');
   await expect(page.locator('.pawn-bubble')).toBeVisible();
@@ -72,13 +87,15 @@ for (const [index, title, score, core, remove] of [
     await expect(page.locator('#preset-label')).toContainText(title);
     const initial = (await state(page)).result.absurdityScore!;
     expect(initial).toBe(index ? 110 : 70);
-    await expect(page.locator('#pressure-value')).toHaveText(`${Math.min(100, initial)} / 100`);
+    await expect(page.locator('#pressure-value')).toHaveText(String(initial));
+    await expect(page.locator('#threshold')).toHaveText(String([20,25,30][index]));
+    await expect(page.locator('.recommended')).toHaveCount(1);
     await landed(page);
     for (const id of index ? ['R3','R4','R5'] : ['R4','R5','R6']) {
       await patch(page, id);
       expect((await state(page)).result.absurdityScore!).toBeLessThan(initial);
     }
-    await expect(page.locator('#pressure-value')).toHaveText(`${score} / 100`);
+    await expect(page.locator('#pressure-value')).toHaveText(String(score));
     await expect(page.locator('#verdict-banner')).toContainText('漏洞已堵住');
     await page.click('[data-over]');
     expect((await state(page)).result.musRuleIds).toEqual(core);
@@ -96,7 +113,7 @@ test('重新开庭与底部撕牌：解开死局不等于结案', async ({ page 
   await expect(markers.nth(0)).toHaveAttribute('aria-current', 'step');
   await patch(page, 'R4');
   await page.click('#retry');
-  await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
+  await expect(page.locator('#pressure-value')).toHaveText('70');
   expect((await state(page)).rules).toHaveLength(3);
   await page.click('#next');
   await expect(markers.nth(1)).toHaveAttribute('aria-current', 'step');
@@ -156,12 +173,15 @@ test('积木拍牌直接结案，复制真实规章，死锁后一击删掉 3D �
   expect(rules.slice(3).map(r => r.operator)).toEqual(['max_load_lte','min_load_gte','no_consecutive']);
   expect(result.absurdityScore).toBe(10);
   expect(result.absurdityScore!).toBeLessThan(result.absurdityThreshold);
-  await expect(page.locator('#pressure-value')).toHaveText('10 / 100');
+  await expect(page.locator('#pressure-value')).toHaveText('10');
   await expect(page.locator('#stamp')).toBeVisible();
+  await expect(page.locator('#stamp')).toContainText('本案目标下无反例');
+  await expect(page.locator('.model-note')).toHaveText('按本案设定规则与目标计算，非跨案可比的公平性评价');
+  await expect(page.locator('.verdict-detail')).toContainText('本案目标下无反例');
   await page.click('#stamp-policy');
   const policy = await page.locator('#policy-text').innerText();
   expect(policy).toContain('不得超过 2 次');
-  expect(policy).toContain('10/100');
+  expect(policy).toContain('原始风险分 10');
   await assertFits(page, '#policy');
   await page.click('#copy-policy');
   await expect(page.locator('#copy-status')).toContainText('已复制');
@@ -172,7 +192,7 @@ test('积木拍牌直接结案，复制真实规章，死锁后一击删掉 3D �
   await expect(page.locator('#stamp')).toBeHidden();
   expect((await state(page)).result.verdict).toBe('UNSAT_CONFLICT');
   await tear(page, 'R7');
-  console.log('70 → 10/100，直接结案，剪贴板全文匹配，3D R7 删除后合法且相机未转动');
+  console.log('70 → 原始风险分 10，直接结案，剪贴板全文匹配，3D R7 删除后合法且相机未转动');
 });
 
 test('双轨切换及自定义体检的三场景底座', async ({ page }) => {
@@ -212,6 +232,11 @@ test('透视：开局 381 点、15 算子、20 条规则和删除树', async ({ 
   await expect(page.locator('.xray-rule')).toHaveCount(3);
   const overlay = page.locator('.xray-overlay');
   await expect(overlay).toBeVisible();
+  const xrayHeadings = page.locator('.xray-grid h3');
+  await expect(xrayHeadings.nth(0)).toContainText('规则怎么写');
+  await expect(xrayHeadings.nth(1)).toContainText('规则有哪些类型');
+  await expect(xrayHeadings.nth(2)).toContainText('是否还有漏洞');
+  await expect(xrayHeadings.nth(3)).toContainText('哪几条互相打架');
   expect(await overlay.boundingBox()).toEqual({x:0, y:0, ...page.viewportSize()!});
   await page.waitForFunction(() => window.__counterexampleLab.getRigDebug().blend === 1);
   expect(await page.evaluate(() => window.__counterexampleLab.getRigDebug().wireframe)).toBe(true);
@@ -222,7 +247,8 @@ test('透视：开局 381 点、15 算子、20 条规则和删除树', async ({ 
   await page.locator('.xray-rule').last().click();
   await expect(page.locator('.expression')).toContainText('R20');
   await expect(page.locator('.xray-tree')).toContainText('Nobody');
-  await expect(page.locator('.xray-chart circle')).toHaveCount(381);
+  await expect(page.locator('.xray-chart')).toHaveCount(0);
+  await expect(page.locator('.xray-result')).toContainText('规则无解');
   await expect(page.locator('.objective')).toContainText('当前 0 可行解');
   await expect(page.locator('.xray-op')).toHaveCount(15);
   await assertFits(page, '.xray-grid section, .xray-rule, .xray-op, .xray-mus-step, .xray-chart');
@@ -256,6 +282,25 @@ test('四轮三案切换，各场景几何体、贴图和程序计数恒定', as
     }
   }
   console.log('WebGL ×4 轮恒定', JSON.stringify(Object.fromEntries(baseline)));
+});
+
+test('冲突红牌就位前有明确反馈，底部撕牌列表始终可发现可用', async ({ page }) => {
+  for (const id of ['R4', 'R5', 'R6']) await patch(page, id);
+  await page.click('[data-over]');
+  const tearList = page.locator('#tear-list');
+  await expect(tearList).toBeVisible();
+  await expect(page.locator('[data-tear-id]')).toHaveCount(3);
+  await expect(tearList.locator('.tear-hint')).toContainText(/红牌正在升空就位|已可撕牌/);
+  const ready = await tearList.getAttribute('data-ready');
+  expect(['false', 'true']).toContain(ready);
+  if (ready === 'false') {
+    await page.mouse.click(640, 360);
+    await expect(page.locator('#tear-feedback')).toBeVisible();
+    await expect(page.locator('#tear-feedback')).toContainText(/就位|撕掉/);
+  }
+  await page.locator('[data-tear-id="R7"]').click();
+  await expect(page.locator('#stamp')).toBeVisible();
+  await expect(page.locator('#tear-list')).toBeHidden();
 });
 
 test('画布铺满，三案及透视没有页面滚动', async ({ page }) => {

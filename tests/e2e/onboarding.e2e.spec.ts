@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 
-const STEP1 = '左上角是案卷和离谱指数：这套规矩被人钻了空子，一个人连值五天班，指数 70。';
-const STEP2 = '点一张牌拍上桌，就能把漏洞堵住。金边那张可以自己填一条规矩。';
-const STEP3 = '规矩打架时，红牌会腾空锁住。点它右上角的圆钮撕掉任意一张，死局就解了。';
+const STEP1 = 'Bob 连值五天班，竟然完全合规。风险分 70，达到反例阈值 20。来试着修订这套排班规则。';
+const STEP2 = '先拍推荐牌 R4，看最坏的合规排班怎么变。还有漏洞就继续出牌，金边牌能自写规则。';
+const STEP3 = '红牌锁在一起，说明这组规则有冲突。点白叉或底部按钮撕掉一张，系统会重检剩余规则。';
 const SEEN_KEY = 'counterexample-lab.onboarding-guide.v1';
 
 interface Rect { left: number; top: number; right: number; bottom: number; width: number; height: number }
@@ -157,7 +157,7 @@ test('点跳过立刻关闭遮罩，刷新后不再自动出现', async ({ page 
   await assertNoScroll(page);
 
   await page.reload();
-  await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
+  await expect(page.locator('#pressure-value')).toHaveText('70');
   await page.waitForTimeout(400);
   await expect(page.locator('.tour-layer')).toHaveCount(0);
   expect(await page.evaluate((key) => localStorage.getItem(key), SEEN_KEY)).toBe('1');
@@ -167,7 +167,7 @@ test('点跳过立刻关闭遮罩，刷新后不再自动出现', async ({ page 
 test('点「?」可重开，窗口缩放后高亮重定位，Esc 关闭并归焦画布', async ({ page }) => {
   await page.addInitScript((key) => localStorage.setItem(key, '1'), SEEN_KEY);
   await page.goto('/');
-  await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
+  await expect(page.locator('#pressure-value')).toHaveText('70');
   await expect(page.locator('.tour-layer')).toHaveCount(0);
 
   await page.click('#tour-help');
@@ -193,7 +193,7 @@ test('点「?」可重开，窗口缩放后高亮重定位，Esc 关闭并归焦
 test('点「看演示」自动走完三步并退出', async ({ page }) => {
   await page.addInitScript((key) => localStorage.setItem(key, '1'), SEEN_KEY);
   await page.goto('/');
-  await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
+  await expect(page.locator('#pressure-value')).toHaveText('70');
   await page.click('#tour-demo');
   await expect(page.locator('.tour-layer')).toBeVisible();
   await expect(page.locator('.tour-text')).toHaveText(STEP1);

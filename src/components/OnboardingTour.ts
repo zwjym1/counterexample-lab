@@ -27,15 +27,15 @@ const STORAGE_KEY = 'counterexample-lab.onboarding-guide.v1';
 const DEMO_STEP_MS = 2500;
 const STEPS: ReadonlyArray<{ text: string; next: string }> = [
   {
-    text: '左上角是案卷和离谱指数：这套规矩被人钻了空子，一个人连值五天班，指数 70。',
+    text: 'Bob 连值五天班，竟然完全合规。风险分 70，达到反例阈值 20。来试着修订这套排班规则。',
     next: '下一步',
   },
   {
-    text: '点一张牌拍上桌，就能把漏洞堵住。金边那张可以自己填一条规矩。',
+    text: '先拍推荐牌 R4，看最坏的合规排班怎么变。还有漏洞就继续出牌，金边牌能自写规则。',
     next: '下一步',
   },
   {
-    text: '规矩打架时，红牌会腾空锁住。点它右上角的圆钮撕掉任意一张，死局就解了。',
+    text: '红牌锁在一起，说明这组规则有冲突。点白叉或底部按钮撕掉一张，系统会重检剩余规则。',
     next: '开始',
   },
 ];
