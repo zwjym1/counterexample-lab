@@ -5,6 +5,7 @@ import { validateCustomPresetText } from '../core/customRuleSet';
 import { buildXRayData } from '../core/diagnostics';
 import { evaluatePreset } from '../core/ruleEngine';
 import { FloatingHud } from '../components/FloatingHud';
+import { OnboardingTour } from '../components/OnboardingTour';
 import { XRayDrawer } from '../components/XRayDrawer';
 import { LogicThemeController } from '../scene/LogicThemeController';
 import { RuleCardsAndChains3D, type RuleCardData } from '../scene/RuleCardsAndChains3D';
@@ -84,8 +85,16 @@ class TribunalApp {
   private readonly ruleCards: RuleCardsAndChains3D;
   private readonly hud: FloatingHud;
   private readonly xray: XRayDrawer;
+  private readonly tour: OnboardingTour;
   private readonly raycaster = new THREE.Raycaster();
   private readonly stressPreset: PresetPayload;
+  private tourSnapshot: {
+    key: PresetKey; preset: PresetPayload; rules: CompiledRule[];
+    closed: Set<PresetKey>; nextNumber: number;
+    torn: { rule: CompiledRule; reason: string }[];
+  } | null = null;
+  private tourDirty = false;
+  private torn: { rule: CompiledRule; reason: string }[] = [];
   private timer: number | null = null;
   private chipPitchToggle = false;
   private presetKey: PresetKey = 'preset_1';
@@ -125,14 +134,11 @@ class TribunalApp {
         if (custom ?? (this.presetKey === 'custom' && this.preset.presetId.startsWith('custom_checkup_'))) this.activate('custom', getCustomCheckupBase(RULE_SCENARIOS[next]));
         else this.activate(builtinKeys[next], getBuiltinPreset(builtinKeys[next]));
       },
-      policy: () => exportPolicyMarkdown({
-        scenarioName: this.preset.name, activeRules: this.rules,
-        absurdityScore: this.result.absurdityScore, absurdityThreshold: this.result.absurdityThreshold,
-        verdict: this.result.verdict,
-      }),
+      policy: () => this.policyMarkdown(),
       play: id => {
         const card = this.available().find(rule => rule.ruleId === id);
         if (!card) return;
+        this.torn = this.torn.filter(item => item.rule.ruleId !== card.ruleId);
         this.rules.push(card);
         this.present('play');
       },
@@ -143,15 +149,121 @@ class TribunalApp {
         this.hud.setSound(this.sound.toggle());
         if (this.sound.enabled) this.sound.woodTap(1);
       },
+      tour: () => this.tour.open(),
+      demo: () => this.tour.open({ demo: true }),
     });
     this.xray = new XRayDrawer(hudLayer, () => this.toggle(), () => this.activate('stress20', this.stressPreset));
+    this.board.getCanvas().setAttribute('tabindex', '-1');
+    this.tour = new OnboardingTour({
+      container: hudLayer,
+      getStep3Rect: () => this.conflictScreenRect(),
+      getDeletePoints: () => this.conflictDeletePoints(),
+      isStep3Settled: () => this.ruleCards.isConflictSettled(),
+      onOpen: () => this.enterTour(),
+      onEnterStep3: () => this.enterTourConflict(),
+      onLeaveStep3: () => this.leaveTourState(),
+      onClose: () => {
+        this.hud.setInert(this.theme.isBlueprint);
+        this.board.getCanvas().focus({ preventScroll: true });
+      },
+    });
     this.hud.setSound(this.sound.enabled);
     this.activate(this.presetKey, this.preset);
     this.bindCanvasEvents();
     this.bindKeyboard();
     this.exposeDebugApi();
     window.addEventListener('beforeunload', () => this.dispose());
+    if (!OnboardingTour.hasSeen()) {
+      requestAnimationFrame(() => { if (!this.tour.isOpen) this.tour.open(); });
+    }
+  }
 
+  private enterTour(): void {
+    this.hud.setInert(true);
+    this.tourSnapshot = {
+      key: this.presetKey, preset: this.preset, rules: [...this.rules],
+      closed: new Set(this.closed), nextNumber: this.nextNumber,
+      torn: [...this.torn],
+    };
+    this.tourDirty = false;
+    const base = getBuiltinPreset('preset_1');
+    const pristine = this.presetKey === 'preset_1' && this.preset === base &&
+      this.rules.length === base.initialRules.length &&
+      this.rules.every((rule, index) => rule === base.initialRules[index]);
+    if (!pristine) {
+      this.tourDirty = true;
+      this.presetKey = 'preset_1';
+      this.preset = base;
+      this.rules = [...base.initialRules];
+      this.nextNumber = 1;
+      this.torn = [];
+      this.present('open');
+    }
+  }
+
+  private enterTourConflict(): void {
+    if (!this.tourSnapshot) return;
+    const base = getBuiltinPreset('preset_1');
+    this.tourDirty = true;
+    this.presetKey = 'preset_1';
+    this.preset = base;
+    this.rules = [...base.initialRules, ...base.patchSequenceForQED, base.overConstraintForUNSAT];
+    this.nextNumber = 1;
+    this.torn = [];
+    this.present('play');
+  }
+
+  private leaveTourState(): void {
+    const snapshot = this.tourSnapshot;
+    this.tourSnapshot = null;
+    if (!snapshot || !this.tourDirty) return;
+    this.tourDirty = false;
+    this.presetKey = snapshot.key;
+    this.preset = snapshot.preset;
+    this.rules = snapshot.rules;
+    this.closed = snapshot.closed;
+    this.nextNumber = snapshot.nextNumber;
+    this.torn = snapshot.torn;
+    this.present('open');
+  }
+
+  private policyMarkdown(): string {
+    return exportPolicyMarkdown({
+      scenarioName: this.preset.name,
+      activeRules: this.rules,
+      absurdityScore: this.result.absurdityScore,
+      absurdityThreshold: this.result.absurdityThreshold,
+      verdict: this.result.verdict,
+      tornRules: this.torn.map(item => item.rule),
+      tornReasons: Object.fromEntries(this.torn.map(item => [item.rule.ruleId, item.reason])),
+    });
+  }
+
+  private conflictScreenRect() {
+    const rect = this.board.getCanvas().getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return this.ruleCards.getConflictScreenRect(rect);
+  }
+
+  private deleteScreenPoint(ruleId: string) {
+    const world = this.ruleCards.getDeleteButtonWorldPosition(ruleId);
+    if (!world) return null;
+    const camera = this.board.getCamera();
+    const projected = world.clone().project(camera);
+    const rect = this.board.getCanvas().getBoundingClientRect();
+    return {
+      x: rect.left + (projected.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-projected.y * 0.5 + 0.5) * rect.height,
+    };
+  }
+
+  private conflictDeletePoints() {
+    const points: { x: number; y: number }[] = [];
+    for (const id of this.result.musRuleIds) {
+      const point = this.deleteScreenPoint(id);
+      if (point) points.push(point);
+    }
+    return points;
   }
 
   private activate(key: PresetKey, preset: PresetPayload) {
@@ -159,6 +271,7 @@ class TribunalApp {
     this.preset = preset;
     this.rules = [...preset.initialRules];
     this.nextNumber = 1;
+    this.torn = [];
     this.present('open');
   }
 
@@ -223,8 +336,16 @@ class TribunalApp {
 
   private handleDeleteRule(id: string) {
     if (!this.result.musRuleIds.includes(id)) return;
+    const rule = this.rules.find(item => item.ruleId === id);
+    if (!rule) return;
+    const peers = this.result.musRuleIds.filter(peer => peer !== id);
+    const reason = peers.length
+      ? `与第 ${peers.join('、')} 条构成逻辑冲突，经反例压测无解后废止`
+      : '经反例压测无解后废止';
+    this.torn = this.torn.filter(item => item.rule.ruleId !== id);
+    this.torn.push({ rule, reason });
     this.ruleCards.burstChain(id);
-    this.rules = this.rules.filter(rule => rule.ruleId !== id);
+    this.rules = this.rules.filter(item => item.ruleId !== id);
     this.present('tear');
   }
 
@@ -341,6 +462,13 @@ class TribunalApp {
   }
   private bindKeyboard(): void {
     window.addEventListener('keydown', (event) => {
+      if (this.tour.isOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          this.tour.close();
+        }
+        return;
+      }
       if (this.hud.viewingPolicy) return;
       const target = event.target as HTMLElement | null;
       const typing =
@@ -371,18 +499,7 @@ class TribunalApp {
       isRuleCardsSettled: () => this.ruleCards.isSettled(),
       getChipDebug: () => this.board.getChipDebug(),
       getRigDebug: () => this.board.getRigDebug(),
-      getDeleteScreenPoint: (ruleId: string) => {
-        const world = this.ruleCards.getDeleteButtonWorldPosition(ruleId);
-        if (!world) return null;
-        const camera = this.board.getCamera();
-        const projected = world.clone().project(camera);
-        const canvas = this.board.getCanvas();
-        const rect = canvas.getBoundingClientRect();
-        return {
-          x: rect.left + (projected.x * 0.5 + 0.5) * rect.width,
-          y: rect.top + (-projected.y * 0.5 + 0.5) * rect.height,
-        };
-      },
+      getDeleteScreenPoint: (ruleId: string) => this.deleteScreenPoint(ruleId),
       getXRayData: () => this.diagnostics(),
     };
     (window as unknown as { __counterexampleLab?: typeof api }).__counterexampleLab = api;

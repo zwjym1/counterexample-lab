@@ -12,6 +12,7 @@ export interface PolicyClause {
   kind: ClauseKind;
   operator: RuleOperator;
   scope: string[];
+  reason?: string;
 }
 
 export interface PolicyExporterInput {
@@ -21,6 +22,7 @@ export interface PolicyExporterInput {
   absurdityThreshold: number;
   tornRules?: CompiledRule[];
   tornRuleIds?: Iterable<string>;
+  tornReasons?: Readonly<Record<string, string>>;
   initialRuleIds?: Iterable<string>;
   patchRuleIds?: Iterable<string>;
   verdict?: LabVerdict;
@@ -134,7 +136,12 @@ export function buildPolicyClauses(input: PolicyExporterInput): PolicyClause[] {
   const clauses = active.map((rule) =>
     toPolicyClause(rule, classifyActiveRule(rule, initialIds, patchIds)),
   );
-  const torn = [...tornById.values()].map((rule) => toPolicyClause(rule, 'torn'));
+  const torn = [...tornById.values()].map((rule) => {
+    const clause = toPolicyClause(rule, 'torn');
+    const reason = input.tornReasons?.[rule.ruleId]?.trim();
+    if (reason) clause.reason = reason;
+    return clause;
+  });
   return [...clauses, ...torn];
 }
 
@@ -157,10 +164,17 @@ export class PolicyExporter implements PolicyExportDocument {
 
   exportMarkdownText(): string {
     const active = this.clauses.filter((clause) => clause.kind !== 'torn');
+    const torn = this.clauses.filter((clause) => clause.kind === 'torn' && clause.reason);
     const lines: string[] = [`《${this.title}》`, ''];
     active.forEach((clause, index) => {
       lines.push(`${index + 1}. ${clause.text}`);
     });
+    if (torn.length) {
+      lines.push('', '已废止条款');
+      for (const clause of torn) {
+        lines.push(`- 第 ${clause.ruleId} 条：${clause.text}`, `  废止理由：${clause.reason}`);
+      }
+    }
     lines.push('');
     const score = `当前离谱指数 ${clampScore(this.absurdityScore)}/100`;
     if (this.verdict === 'UNSAT_CONFLICT') lines.push('规章草案：存在逻辑冲突，暂无合法解。');

@@ -14,6 +14,7 @@ const samplePath = path.resolve(process.cwd(), "docs/sample-custom-rules.json");
 const sampleRaw = fs.readFileSync(samplePath, "utf-8");
 
 async function openApp(page: Page): Promise<void> {
+  await page.addInitScript(() => localStorage.setItem("counterexample-lab.onboarding-guide.v1", "1"));
   await page.goto("/");
   await expect(page.locator("#next")).toBeVisible();
   await page.waitForFunction(

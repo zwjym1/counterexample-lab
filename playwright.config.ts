@@ -1,5 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
+const port = process.env.LAB_PORT ?? "4183";
+const baseURL = `http://127.0.0.1:${port}`;
+
 export default defineConfig({
   testDir: "./tests/e2e",
   fullyParallel: false,
@@ -8,7 +11,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: [["list"]],
   use: {
-    baseURL: "http://127.0.0.1:4183",
+    baseURL,
     headless: true,
     trace: "off",
     screenshot: "off",
@@ -33,8 +36,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npm run dev -- --host 127.0.0.1 --port 4183 --strictPort --bypass-lock",
-    url: "http://127.0.0.1:4183",
+    command: `npm run dev -- --host 127.0.0.1 --port ${port} --strictPort --bypass-lock`,
+    url: baseURL,
     reuseExistingServer: true,
     timeout: 60_000,
   },

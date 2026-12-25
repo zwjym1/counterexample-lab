@@ -20,6 +20,8 @@ interface Actions {
   importCase: (text: string) => void;
   sound: () => void;
   xray: () => void;
+  tour: () => void;
+  demo: () => void;
 }
 
 const examples = {
@@ -49,6 +51,10 @@ export class FloatingHud {
         <button id="xray-toggle">X-Ray 透视 <kbd>T</kbd></button>
         <button id="policy-open">查看/复制规章</button>
         <button id="import-open" title="导入自定义案卷">导入</button><button id="sound-toggle"></button>
+      </nav>
+      <nav class="tour-tools" aria-label="上手引导">
+        <button id="tour-help" title="重放上手引导" aria-label="重放上手引导">?</button>
+        <button id="tour-demo" title="自动演示三步引导">看演示</button>
       </nav>
       <section id="settlement" hidden>
         <button id="stamp">结案！规则自洽<small>继续下一案卷 →</small></button>
@@ -96,6 +102,8 @@ export class FloatingHud {
     this.get('#next').onclick = this.get('#stamp').onclick = () => actions.move(1);
     this.get('#xray-toggle').onclick = actions.xray;
     this.get('#sound-toggle').onclick = actions.sound;
+    this.get('#tour-help').onclick = actions.tour;
+    this.get('#tour-demo').onclick = actions.demo;
     this.get('#patch-chips').onclick = e => {
       const card = (e.target as HTMLElement).closest('button');
       if (!card) return;
@@ -313,6 +321,7 @@ export class FloatingHud {
     this.root.classList.toggle('is-blueprint', blue);
     this.get('#xray-toggle').setAttribute('aria-pressed', String(blue));
   }
+  setInert(inert: boolean) { this.root.inert = inert; }
   get viewingPolicy() { return this.get<HTMLDialogElement>('#policy').open; }
   get importing() { return !this.get('#import-modal').inert; }
   closeImportModal() {

@@ -161,6 +161,55 @@ describe('防杠精版规章正文生成器', () => {
     expect(mixed).toContain('不超过');
   });
 
+  it('有撕除记录时输出「已废止条款」节，含条号、人话条款与废止理由', () => {
+    const preset = presetOf('preset_1');
+    const activeRules = [...preset.initialRules, ...preset.patchSequenceForQED];
+    const torn = preset.overConstraintForUNSAT;
+    const reason = '与第 R5、R7 条构成逻辑冲突，经反例压测无解后废止';
+    const markdown = exportPolicyMarkdown({
+      scenarioName: '社团/实验室排班规则',
+      activeRules,
+      tornRules: [torn],
+      tornReasons: { [torn.ruleId]: reason },
+      absurdityScore: 10,
+      absurdityThreshold: 20,
+    });
+
+    expect(markdown).toContain('已废止条款');
+    expect(markdown).toContain(`- 第 ${torn.ruleId} 条：${toPlainRuleText(torn.description)}`);
+    expect(markdown).toContain(`  废止理由：${reason}`);
+    expect(markdown).toContain('6. 严禁同一人连续两班值守');
+    expect(markdown).not.toContain('7. ');
+    expect(markdown).toContain(
+      '已通过 Counterexample Lab 反例压测，当前离谱指数 10/100，无逻辑冲突',
+    );
+    expect(markdown.indexOf('已废止条款')).toBeLessThan(markdown.indexOf('已通过 Counterexample Lab'));
+  });
+
+  it('无撕除记录时不输出「已废止条款」空标题', () => {
+    const preset = presetOf('preset_1');
+    const activeRules = [...preset.initialRules, ...preset.patchSequenceForQED];
+    for (const markdown of [
+      exportPolicyMarkdown({
+        scenarioName: '社团/实验室排班规则',
+        activeRules,
+        absurdityScore: 10,
+        absurdityThreshold: 20,
+      }),
+      exportPolicyMarkdown({
+        scenarioName: '社团/实验室排班规则',
+        activeRules,
+        tornRules: [],
+        tornReasons: {},
+        absurdityScore: 10,
+        absurdityThreshold: 20,
+      }),
+    ]) {
+      expect(markdown).not.toContain('已废止条款');
+      expect(markdown).not.toContain('废止理由');
+    }
+  });
+
   it('离谱指数按 0~100 取整展示，标题可覆盖', () => {
     const base = {
       scenarioName: '奖学金评优规则',

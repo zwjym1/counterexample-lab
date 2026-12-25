@@ -64,6 +64,7 @@ export class RuleCardsAndChains3D {
   private readonly conflicts: CardEntity[] = [];
   private readonly deleteTargets: THREE.Mesh[] = [];
   private readonly point = new THREE.Vector3();
+  private readonly probe = new THREE.Vector3();
   private readonly box = new THREE.BoxGeometry();
   private readonly plane = new THREE.PlaneGeometry();
   private readonly circle = new THREE.CircleGeometry(0.5, 32);
@@ -514,6 +515,35 @@ export class RuleCardsAndChains3D {
     const card = this.cards.get(ruleId);
     if (!card?.isMus || this.burstTime) return null;
     return card.deleteMesh.getWorldPosition(new THREE.Vector3());
+  }
+
+  isConflictSettled(): boolean {
+    return this.conflicts.length > 0 && !this.burstTime && this.riseTime <= 0;
+  }
+
+  getConflictScreenRect(canvasRect: DOMRect): { left: number; top: number; width: number; height: number } | null {
+    if (!this.conflicts.length || this.burstTime) return null;
+    this.focus.updateWorldMatrix(true, true);
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const card of this.conflicts) {
+      if (!card.group.visible) continue;
+      for (const x of [-1, 1]) {
+        for (const y of [-0.5, 0.5]) {
+          this.probe.set(x, y, 0).applyMatrix4(card.group.matrixWorld).project(this.camera);
+          const sx = canvasRect.left + (this.probe.x * 0.5 + 0.5) * canvasRect.width;
+          const sy = canvasRect.top + (-this.probe.y * 0.5 + 0.5) * canvasRect.height;
+          left = Math.min(left, sx);
+          right = Math.max(right, sx);
+          top = Math.min(top, sy);
+          bottom = Math.max(bottom, sy);
+        }
+      }
+    }
+    if (!Number.isFinite(left)) return null;
+    return { left, top, width: right - left, height: bottom - top };
   }
 
   private disposeCard(card: CardEntity): void {

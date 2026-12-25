@@ -43,6 +43,7 @@ test.beforeEach(async ({ page }) => {
   errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.addInitScript(() => localStorage.setItem('counterexample-lab.onboarding-guide.v1', '1'));
   await page.goto('/');
   await expect(page.locator('#pressure-value')).toHaveText('70 / 100');
 });
